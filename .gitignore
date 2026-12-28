@@ -1,0 +1,10 @@
+dist/
+.DS_Store
+*.log
+node_modules/
+.npm-cache/
+.wrangler/
+.wrangler-config/
+.wrangler-data/
+wr-dev.log
+wr-dev.pid

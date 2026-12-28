@@ -1,0 +1,522 @@
+// 卡五星引擎（原版规则）：
+// - 3 人，筒/条/中发白共 84 张，起手 13 张，庄家多摸 1 张
+// - 可碰可杠（明杠/暗杠/补杠），不能吃
+// - 胡牌 = 4 面子 + 将，将必须为五筒或五条
+// - 计分：自摸两家各付，点炮/抢杠放铳者付双；杠即时计分
+// - 番型：平胡 / 碰碰胡 / 清一色 / 大三元 / 杠上开花 / 抢杠胡（连乘，见 KW_CONFIG.fans）
+// - 口口爽等地方加番规则未实现，可在 KW_CONFIG 扩展
+import { buildWall, shuffle, tileLabel, type Tile } from "./tiles.ts";
+import { canHu, huFans, tingTiles, countTile } from "./hu.ts";
+import type { EngineAction, EngineInit, GameEngine, GameFactory, ActionResult } from "../types.ts";
+
+export const KW_CONFIG = {
+  handTiles: 13,
+  /** 杠后从牌墙头部摸牌（保留尾部做普通摸牌） */
+  gangDrawFromHead: true,
+  /** 碰/杠/胡 响应窗口（毫秒），超时视为过 */
+  claimTimeoutMs: 20000,
+  scoring: {
+    base: 1,
+    /** 自摸：其余两家各付 unit × zimoMul */
+    zimoMul: 1,
+    /** 点炮/抢杠：放铳者付 unit × dianpaoMul */
+    dianpaoMul: 2,
+    gang: { ming: 1, an: 2, bu: 1 },
+  },
+  /** 番型倍率（连乘） */
+  fans: { 平胡: 1, 碰碰胡: 2, 清一色: 2, 大三元: 4, 杠上开花: 2, 抢杠胡: 2 } as Record<string, number>,
+};
+
+type Meld = {
+  seat: number;
+  type: "peng" | "gang";
+  kind: "ming" | "an" | "bu" | null;
+  from: number | null;
+  tiles: Tile[];
+};
+
+type Pending = {
+  tile: Tile;
+  from: number;
+  kind: "discard" | "bugang";
+  awaiting: number[];
+  claimed: Record<number, "hu" | "peng" | "gang" | null>;
+  deadline: number;
+};
+
+type WinInfo = {
+  seat: number;
+  by: "zimo" | "dianpao" | "qianggang";
+  from: number | null;
+  tile: Tile;
+  fans: string[];
+  unit: number;
+  delta: number[];
+};
+
+interface KWState {
+  phase: "playing" | "over";
+  round: number;
+  dealer: number;
+  hands: Tile[][];
+  melds: Meld[];
+  discards: Tile[][];
+  wall: Tile[];
+  turn: number;
+  /** 当前等待出牌的座位是否刚摸过牌（自摸胡的前提） */
+  drew: boolean;
+  /** 刚摸的牌来自杠后（杠上开花判定） */
+  afterGang: boolean;
+  lastDiscard: { seat: number; tile: Tile } | null;
+  pending: Pending | null;
+  points: number[];
+  lastWin: WinInfo | null;
+  log: string[];
+}
+
+function sortHand(hand: Tile[]): Tile[] {
+  const w: Record<string, number> = { d: 0, b: 1, z: 2 };
+  const key = (t: Tile) => w[t[0]] * 100 + parseInt(t.slice(1), 10);
+  return [...hand].sort((a, b) => key(a) - key(b));
+}
+
+class KawuxingEngine implements GameEngine {
+  readonly game = "kawuxing";
+  st: KWState;
+  names: (string | null)[];
+
+  constructor(init: EngineInit) {
+    this.names = init.names.slice(0, 3);
+    this.st = {
+      phase: "over",
+      round: init.round,
+      dealer: ((init.round % 3) + 3) % 3,
+      hands: [[], [], []],
+      melds: [],
+      discards: [[], [], []],
+      wall: [],
+      turn: -1,
+      drew: false,
+      afterGang: false,
+      lastDiscard: null,
+      pending: null,
+      points: init.points.slice(0, 3),
+      lastWin: null,
+      log: [],
+    };
+    this.deal();
+  }
+
+  // ---------- 牌局流程 ----------
+
+  deal() {
+    const st = this.st;
+    const wall = shuffle(buildWall());
+    const hands: Tile[][] = [[], [], []];
+    for (let r = 0; r < KW_CONFIG.handTiles; r++) {
+      for (let s = 0; s < 3; s++) hands[s].push(wall.pop() as Tile);
+    }
+    st.phase = "playing";
+    st.hands = hands;
+    st.wall = wall;
+    st.melds = [];
+    st.discards = [[], [], []];
+    st.lastDiscard = null;
+    st.pending = null;
+    st.afterGang = false;
+    st.lastWin = null;
+    st.turn = st.dealer;
+    this.draw(st.dealer, false); // 庄家第 14 张
+    this.logEvent(`第 ${st.round + 1} 局开始，庄家：${this.nameOf(st.dealer)}`);
+  }
+
+  draw(seat: number, afterGang: boolean): boolean {
+    const st = this.st;
+    const tile = afterGang && KW_CONFIG.gangDrawFromHead ? st.wall.shift() : st.wall.pop();
+    if (!tile) {
+      this.liuju();
+      return false;
+    }
+    st.hands[seat].push(tile);
+    st.turn = seat;
+    st.drew = true;
+    st.afterGang = afterGang;
+    return true;
+  }
+
+  liuju() {
+    const st = this.st;
+    st.phase = "over";
+    st.pending = null;
+    st.turn = -1;
+    this.logEvent("荒庄（牌墙已尽），流局");
+  }
+
+  meldsOf(seat: number): Meld[] {
+    return this.st.melds.filter((m) => m.seat === seat);
+  }
+
+  nameOf(seat: number): string {
+    return this.names[seat] ?? `玩家${seat + 1}`;
+  }
+
+  logEvent(msg: string) {
+    const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    this.st.log.push(`[${time}] ${msg}`);
+    if (this.st.log.length > 200) this.st.log.splice(0, this.st.log.length - 200);
+  }
+
+  // ---------- 动作入口 ----------
+
+  action(seat: number, act: EngineAction): ActionResult {
+    const st = this.st;
+    if (seat < 0 || seat > 2) return { ok: false, error: "无效座位" };
+    if (st.phase !== "playing") return { ok: false, error: "当前不在牌局中" };
+    if (act.type === "claim") {
+      const ch = act.choice ?? null;
+      if (ch !== null && ch !== "hu" && ch !== "peng" && ch !== "gang") {
+        return { ok: false, error: "无效响应" };
+      }
+      return this.onClaim(seat, ch);
+    }
+    if (st.pending) return { ok: false, error: "等待碰/杠/胡响应中" };
+
+    if (act.type === "discard") {
+      if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      const t = act.tile as Tile;
+      const i = st.hands[seat].indexOf(t);
+      if (i < 0) return { ok: false, error: "你没有这张牌" };
+      st.hands[seat].splice(i, 1);
+      st.discards[seat].push(t);
+      st.lastDiscard = { seat, tile: t };
+      st.drew = false;
+      st.afterGang = false;
+      this.logEvent(`${this.nameOf(seat)} 打出 ${tileLabel(t)}`);
+      return this.afterDiscard(seat, t);
+    }
+
+    if (act.type === "hu") {
+      if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      if (!st.drew) return { ok: false, error: "摸牌后才能胡" };
+      if (!canHu(st.hands[seat], this.meldsOf(seat).length)) return { ok: false, error: "还没有胡" };
+      const hand = st.hands[seat];
+      return this.win(seat, "zimo", null, hand[hand.length - 1]);
+    }
+
+    if (act.type === "angang") {
+      if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      const t = act.tile as Tile;
+      if (countTile(st.hands[seat], t) < 4) return { ok: false, error: "暗杠需要手里有 4 张同牌" };
+      return this.doAngang(seat, t);
+    }
+
+    if (act.type === "bugang") {
+      if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      const t = act.tile as Tile;
+      const meld = st.melds.find((m) => m.seat === seat && m.type === "peng" && m.tiles[0] === t);
+      if (!meld) return { ok: false, error: "没有对应的碰牌可补杠" };
+      if (countTile(st.hands[seat], t) < 1) return { ok: false, error: "手里没有这张牌" };
+      return this.doBugang(seat, t, meld);
+    }
+
+    return { ok: false, error: `未知动作 ${act.type}` };
+  }
+
+  // ---------- 出牌与响应 ----------
+
+  afterDiscard(from: number, tile: Tile): ActionResult {
+    const st = this.st;
+    const awaiting: number[] = [];
+    const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
+    for (let s = 0; s < 3; s++) {
+      if (s === from) continue;
+      const opts = this.claimOptions(s, tile, "discard");
+      if (opts.length > 0) {
+        awaiting.push(s);
+        claimed[s] = null;
+      }
+    }
+    if (awaiting.length === 0) {
+      this.advance(from);
+      return { ok: true };
+    }
+    st.pending = {
+      tile,
+      from,
+      kind: "discard",
+      awaiting,
+      claimed,
+      deadline: Date.now() + KW_CONFIG.claimTimeoutMs,
+    };
+    this.logEvent(`等待 ${awaiting.map((s) => this.nameOf(s)).join("、")} 响应 ${tileLabel(tile)}`);
+    return { ok: true };
+  }
+
+  /** seat 对 tile 的可用响应（碰/杠/胡） */
+  claimOptions(seat: number, tile: Tile, kind: "discard" | "bugang"): string[] {
+    const st = this.st;
+    if (kind === "bugang") {
+      return canHu([...st.hands[seat], tile], this.meldsOf(seat).length) ? ["hu"] : [];
+    }
+    const opts: string[] = [];
+    if (canHu([...st.hands[seat], tile], this.meldsOf(seat).length)) opts.push("hu");
+    if (countTile(st.hands[seat], tile) >= 3) opts.push("gang");
+    else if (countTile(st.hands[seat], tile) >= 2) opts.push("peng");
+    return opts;
+  }
+
+  onClaim(seat: number, choice: "hu" | "peng" | "gang" | null): ActionResult {
+    const st = this.st;
+    if (!st.pending) return { ok: false, error: "当前没有可响应的牌" };
+    const p = st.pending;
+    if (!p.awaiting.includes(seat)) return { ok: false, error: "你不在响应列表中" };
+    p.claimed[seat] = choice;
+    const allResponded = p.awaiting.every((s) => s in p.claimed);
+    if (!allResponded) return { ok: true };
+    return this.resolvePending();
+  }
+
+  resolvePending(): ActionResult {
+    const st = this.st;
+    const p = st.pending as Pending;
+    st.pending = null;
+    // 胡 > 杠 > 碰（TODO: 一炮多响时多家同时胡）
+    const huSeats = p.awaiting.filter((s) => p.claimed[s] === "hu");
+    if (huSeats.length > 0) {
+      return this.win(huSeats[0], p.kind === "bugang" ? "qianggang" : "dianpao", p.from, p.tile);
+    }
+    if (p.kind === "bugang") {
+      this.completeBugang(p.from, p.tile);
+      return { ok: true };
+    }
+    const gangSeat = p.awaiting.find((s) => p.claimed[s] === "gang");
+    if (gangSeat !== undefined) {
+      this.doMingGang(gangSeat, p.tile, p.from);
+      return { ok: true };
+    }
+    const pengSeat = p.awaiting.find((s) => p.claimed[s] === "peng");
+    if (pengSeat !== undefined) {
+      this.doPeng(pengSeat, p.tile, p.from);
+      return { ok: true };
+    }
+    this.advance(p.from);
+    return { ok: true };
+  }
+
+  advance(from: number) {
+    this.draw((from + 1) % 3, false);
+  }
+
+  // ---------- 碰 / 杠 ----------
+
+  doPeng(seat: number, tile: Tile, from: number) {
+    const st = this.st;
+    for (let i = 0; i < 2; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
+    st.melds.push({ seat, type: "peng", kind: null, from, tiles: [tile, tile, tile] });
+    st.turn = seat;
+    st.drew = false;
+    st.afterGang = false;
+    this.logEvent(`${this.nameOf(seat)} 碰 ${tileLabel(tile)}`);
+  }
+
+  doMingGang(seat: number, tile: Tile, from: number) {
+    const st = this.st;
+    for (let i = 0; i < 3; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
+    st.melds.push({ seat, type: "gang", kind: "ming", from, tiles: [tile, tile, tile, tile] });
+    this.payGang(seat, KW_CONFIG.scoring.gang.ming, "明杠");
+    this.gangDraw(seat);
+  }
+
+  doAngang(seat: number, tile: Tile): ActionResult {
+    const st = this.st;
+    for (let i = 0; i < 4; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
+    st.melds.push({ seat, type: "gang", kind: "an", from: null, tiles: [tile, tile, tile, tile] });
+    this.payGang(seat, KW_CONFIG.scoring.gang.an, "暗杠");
+    this.gangDraw(seat);
+    return { ok: true };
+  }
+
+  doBugang(seat: number, tile: Tile, meld: Meld): ActionResult {
+    const st = this.st;
+    st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
+    meld.type = "gang";
+    meld.kind = "bu";
+    meld.tiles.push(tile);
+    // 抢杠胡检查
+    const awaiting: number[] = [];
+    const claimed: Record<number, "hu" | null> = {};
+    for (let s = 0; s < 3; s++) {
+      if (s === seat) continue;
+      if (canHu([...st.hands[s], tile], this.meldsOf(s).length)) {
+        awaiting.push(s);
+        claimed[s] = null;
+      }
+    }
+    if (awaiting.length === 0) {
+      this.completeBugang(seat, tile);
+      return { ok: true };
+    }
+    st.pending = {
+      tile,
+      from: seat,
+      kind: "bugang",
+      awaiting,
+      claimed,
+      deadline: Date.now() + KW_CONFIG.claimTimeoutMs,
+    };
+    this.logEvent(`${this.nameOf(seat)} 补杠 ${tileLabel(tile)}，等待抢杠`);
+    return { ok: true };
+  }
+
+  completeBugang(seat: number, tile: Tile) {
+    this.payGang(seat, KW_CONFIG.scoring.gang.bu, "补杠");
+    this.gangDraw(seat);
+  }
+
+  gangDraw(seat: number) {
+    if (!this.draw(seat, true)) return;
+    this.logEvent(`${this.nameOf(seat)} 杠后摸牌`);
+  }
+
+  payGang(receiver: number, per: number, label: string) {
+    const st = this.st;
+    let total = 0;
+    for (let s = 0; s < 3; s++) {
+      if (s === receiver) continue;
+      st.points[s] -= per;
+      st.points[receiver] += per;
+      total += per;
+    }
+    this.logEvent(`${label}：${this.nameOf(receiver)} +${total}`);
+  }
+
+  // ---------- 胡牌与计分 ----------
+
+  win(seat: number, by: "zimo" | "dianpao" | "qianggang", from: number | null, tile: Tile): ActionResult {
+    const st = this.st;
+    const hand = by === "zimo" ? st.hands[seat] : [...st.hands[seat], tile];
+    const melds = this.meldsOf(seat);
+    const fans = huFans(hand, melds.length, melds.flatMap((m) => m.tiles), {
+      gangKai: by === "zimo" && st.afterGang,
+      qianggang: by === "qianggang",
+    });
+    let unit = KW_CONFIG.scoring.base;
+    for (const f of fans) unit *= KW_CONFIG.fans[f] ?? 1;
+    const delta = [0, 0, 0];
+    if (by === "zimo") {
+      for (let s = 0; s < 3; s++) {
+        if (s === seat) continue;
+        delta[s] -= unit * KW_CONFIG.scoring.zimoMul;
+        delta[seat] += unit * KW_CONFIG.scoring.zimoMul;
+      }
+    } else {
+      const payer = from as number;
+      delta[payer] -= unit * KW_CONFIG.scoring.dianpaoMul;
+      delta[seat] += unit * KW_CONFIG.scoring.dianpaoMul;
+    }
+    for (let s = 0; s < 3; s++) st.points[s] += delta[s];
+    st.lastWin = { seat, by, from, tile, fans, unit, delta };
+    st.phase = "over";
+    st.turn = -1;
+    st.pending = null;
+    const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠胡" : "点炮胡";
+    this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、")}）`);
+    return { ok: true };
+  }
+
+  onTimeout(): boolean {
+    if (!this.st.pending) return false;
+    // 未响应者视为过
+    this.resolvePending();
+    return true;
+  }
+
+  // ---------- 视图 / 持久化 ----------
+
+  view(seat: number | null): any {
+    const st = this.st;
+    const base: any = {
+      game: this.game,
+      phase: st.phase,
+      round: st.round,
+      dealer: st.dealer,
+      turn: st.turn,
+      players: this.names.map((n, i) => ({
+        seat: i,
+        name: this.nameOf(i),
+        points: st.points[i],
+        melds: this.meldsOf(i),
+      })),
+      wallRemaining: st.wall.length,
+      lastDiscard: st.lastDiscard,
+      lastWin: st.lastWin,
+      pendingDeadline: st.pending ? st.pending.deadline : null,
+      log: st.log.slice(-40),
+    };
+    if (seat === null) return base;
+
+    const myMelds = this.meldsOf(seat);
+    const hand = st.hands[seat] ?? [];
+    let myOptions: string[] = [];
+    if (st.pending && st.pending.awaiting.includes(seat) && !(seat in st.pending.claimed)) {
+      myOptions = this.claimOptions(seat, st.pending.tile, st.pending.kind);
+    }
+    const selfOptions =
+      st.phase === "playing" && st.turn === seat && !st.pending
+        ? {
+            canHu: st.drew && canHu(hand, myMelds.length),
+            angang: [...new Set(hand)].filter((t) => countTile(hand, t) >= 4),
+            bugang: [...new Set(hand)].filter(
+              (t) =>
+                countTile(hand, t) >= 1 &&
+                myMelds.some((m) => m.type === "peng" && m.tiles[0] === t)
+            ),
+          }
+        : null;
+    const ting = st.phase === "playing" ? tingTiles(hand, myMelds.length) : [];
+
+    return {
+      ...base,
+      yourSeat: seat,
+      hand: sortHand(hand),
+      handCounts: st.hands.map((h) => h.length),
+      meldsAll: st.melds,
+      discards: st.discards,
+      pending: st.pending
+        ? {
+            tile: st.pending.tile,
+            from: st.pending.from,
+            kind: st.pending.kind,
+            myOptions,
+            waitSec: Math.max(0, Math.round((st.pending.deadline - Date.now()) / 1000)),
+          }
+        : null,
+      selfOptions,
+      ting,
+      afterGang: st.afterGang,
+    };
+  }
+
+  save(): unknown {
+    return { st: this.st, names: this.names };
+  }
+
+  load(data: any) {
+    this.st = data.st;
+    this.names = data.names ?? this.names;
+  }
+
+  finished(): boolean {
+    return this.st.phase === "over";
+  }
+}
+
+export const kawuxingFactory: GameFactory = {
+  key: "kawuxing",
+  name: "卡五星",
+  minPlayers: 3,
+  maxPlayers: 3,
+  create(init: EngineInit) {
+    return new KawuxingEngine(init);
+  },
+};

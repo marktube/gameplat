@@ -1,0 +1,18 @@
+{
+  "name": "family-games",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "家庭线上牌桌：Cloudflare Workers + Durable Objects，卡五星先行，预留多游戏与 AI 陪玩接口",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test-hu.ts && node scripts/test-engine.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251205.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}
