@@ -1,5 +1,6 @@
 // 卡五星引擎（原版规则）：
-// - 3 人，筒/条/中发白共 84 张，起手 13 张，庄家多摸 1 张
+// - 四人房间、三人上场、赢者轮空（RoomDO 决定每局 active 座位；只有三人时全员上场）
+// - 筒/条/中发白共 84 张，起手 13 张，庄家多摸 1 张
 // - 可碰可杠（明杠/暗杠/补杠），不能吃
 // - 胡牌 = 4 面子 + 将，将必须为五筒或五条
 // - 计分：自摸两家各付，点炮/抢杠放铳者付双；杠即时计分
@@ -60,6 +61,8 @@ interface KWState {
   phase: "playing" | "over";
   round: number;
   dealer: number;
+  /** 本局上场的房间座位号（3 个）；不在其中且有人坐的座位即本局轮空 */
+  active: number[];
   hands: Tile[][];
   melds: Meld[];
   discards: Tile[][];
@@ -90,14 +93,26 @@ class KawuxingEngine implements GameEngine {
   names: (string | null)[];
 
   constructor(init: EngineInit) {
-    this.names = init.names.slice(0, 3);
+    const seatCount = Math.max(3, init.names.length);
+    this.names = Array.from({ length: seatCount }, (_, i) => init.names[i] ?? null);
+    const wanted = (init.active ?? this.names.map((_, i) => i)).filter(
+      (s, i, a) => Number.isInteger(s) && s >= 0 && s < seatCount && a.indexOf(s) === i
+    );
+    const active = (wanted.length === 3 ? wanted : this.names.map((_, i) => i).slice(0, 3)).sort(
+      (a, b) => a - b
+    );
+    const dealer =
+      init.dealer !== undefined && active.includes(init.dealer)
+        ? init.dealer
+        : active[((init.round % active.length) + active.length) % active.length];
     this.st = {
       phase: "over",
       round: init.round,
-      dealer: ((init.round % 3) + 3) % 3,
-      hands: [[], [], []],
+      dealer,
+      active,
+      hands: Array.from({ length: seatCount }, () => []),
       melds: [],
-      discards: [[], [], []],
+      discards: Array.from({ length: seatCount }, () => []),
       wall: [],
       turn: -1,
       drew: false,
@@ -105,11 +120,23 @@ class KawuxingEngine implements GameEngine {
       turnDeadline: 0,
       lastDiscard: null,
       pending: null,
-      points: init.points.slice(0, 3),
+      points: Array.from({ length: seatCount }, (_, i) => init.points[i] ?? 0),
       lastWin: null,
       log: [],
     };
     this.deal();
+  }
+
+  /** 本局轮空的座位（有人坐但未上场）；无人轮空时为 -1 */
+  sittingOut(): number {
+    return this.names.findIndex((n, i) => n !== null && !this.st.active.includes(i));
+  }
+
+  nextActive(from: number): number {
+    const a = this.st.active;
+    const i = a.indexOf(from);
+    if (i >= 0) return a[(i + 1) % a.length];
+    return a.find((s) => s > from) ?? a[0];
   }
 
   // ---------- 牌局流程 ----------
@@ -117,22 +144,26 @@ class KawuxingEngine implements GameEngine {
   deal() {
     const st = this.st;
     const wall = shuffle(buildWall());
-    const hands: Tile[][] = [[], [], []];
+    const hands: Tile[][] = this.names.map(() => []);
     for (let r = 0; r < KW_CONFIG.handTiles; r++) {
-      for (let s = 0; s < 3; s++) hands[s].push(wall.pop() as Tile);
+      for (const s of st.active) hands[s].push(wall.pop() as Tile);
     }
     st.phase = "playing";
     st.hands = hands;
     st.wall = wall;
     st.melds = [];
-    st.discards = [[], [], []];
+    st.discards = this.names.map(() => []);
     st.lastDiscard = null;
     st.pending = null;
     st.afterGang = false;
     st.lastWin = null;
     st.turn = st.dealer;
     this.draw(st.dealer, false); // 庄家第 14 张
-    this.logEvent(`第 ${st.round + 1} 局开始，庄家：${this.nameOf(st.dealer)}`);
+    const sitter = this.sittingOut();
+    this.logEvent(
+      `第 ${st.round + 1} 局开始，庄家：${this.nameOf(st.dealer)}` +
+        (sitter >= 0 ? `，${this.nameOf(sitter)} 本局轮空` : "")
+    );
   }
 
   draw(seat: number, afterGang: boolean): boolean {
@@ -168,7 +199,10 @@ class KawuxingEngine implements GameEngine {
   }
 
   logEvent(msg: string) {
-    const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    const time = new Date().toLocaleTimeString("zh-CN", {
+      hour12: false,
+      timeZone: "Asia/Shanghai",
+    });
     this.st.log.push(`[${time}] ${msg}`);
     if (this.st.log.length > 200) this.st.log.splice(0, this.st.log.length - 200);
   }
@@ -177,7 +211,8 @@ class KawuxingEngine implements GameEngine {
 
   action(seat: number, act: EngineAction): ActionResult {
     const st = this.st;
-    if (seat < 0 || seat > 2) return { ok: false, error: "无效座位" };
+    if (seat < 0 || seat >= this.names.length) return { ok: false, error: "无效座位" };
+    if (!st.active.includes(seat)) return { ok: false, error: "本局轮空，下一局上场" };
     if (st.phase !== "playing") return { ok: false, error: "当前不在牌局中" };
     if (act.type === "claim") {
       const ch = act.choice ?? null;
@@ -236,7 +271,7 @@ class KawuxingEngine implements GameEngine {
     const awaiting: number[] = [];
     // claimed 只在玩家真正响应后才有键（键存在 = 已响应，值为 null = 选了过）
     const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
-    for (let s = 0; s < 3; s++) {
+    for (const s of st.active) {
       if (s === from) continue;
       const opts = this.claimOptions(s, tile, "discard");
       if (opts.length > 0) {
@@ -312,7 +347,7 @@ class KawuxingEngine implements GameEngine {
   }
 
   advance(from: number) {
-    this.draw((from + 1) % 3, false);
+    this.draw(this.nextActive(from), false);
   }
 
   // ---------- 碰 / 杠 ----------
@@ -355,7 +390,7 @@ class KawuxingEngine implements GameEngine {
     const awaiting: number[] = [];
     // 同上：不预填，键存在 = 已响应
     const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
-    for (let s = 0; s < 3; s++) {
+    for (const s of st.active) {
       if (s === seat) continue;
       if (canHu([...st.hands[s], tile], this.meldsOf(s).length)) {
         awaiting.push(s);
@@ -390,7 +425,7 @@ class KawuxingEngine implements GameEngine {
   payGang(receiver: number, per: number, label: string) {
     const st = this.st;
     let total = 0;
-    for (let s = 0; s < 3; s++) {
+    for (const s of st.active) {
       if (s === receiver) continue;
       st.points[s] -= per;
       st.points[receiver] += per;
@@ -411,9 +446,9 @@ class KawuxingEngine implements GameEngine {
     });
     let unit = KW_CONFIG.scoring.base;
     for (const f of fans) unit *= KW_CONFIG.fans[f] ?? 1;
-    const delta = [0, 0, 0];
+    const delta = this.names.map(() => 0);
     if (by === "zimo") {
-      for (let s = 0; s < 3; s++) {
+      for (const s of st.active) {
         if (s === seat) continue;
         delta[s] -= unit * KW_CONFIG.scoring.zimoMul;
         delta[seat] += unit * KW_CONFIG.scoring.zimoMul;
@@ -423,7 +458,7 @@ class KawuxingEngine implements GameEngine {
       delta[payer] -= unit * KW_CONFIG.scoring.dianpaoMul;
       delta[seat] += unit * KW_CONFIG.scoring.dianpaoMul;
     }
-    for (let s = 0; s < 3; s++) st.points[s] += delta[s];
+    for (let s = 0; s < this.names.length; s++) st.points[s] += delta[s];
     st.lastWin = { seat, by, from, tile, fans, unit, delta };
     st.phase = "over";
     st.turn = -1;
@@ -436,12 +471,15 @@ class KawuxingEngine implements GameEngine {
 
   onTimeout(): boolean {
     const st = this.st;
+    const now = Date.now();
     if (st.pending) {
+      // 闹钟可能提前/重放触发：未到期限不处理，RoomDO 会按期限重设闹钟
+      if (now < st.pending.deadline) return false;
       // 响应超时：未响应者视为过
       this.resolvePending();
       return true;
     }
-    if (st.phase === "playing" && st.turn >= 0) {
+    if (st.phase === "playing" && st.turn >= 0 && st.turnDeadline > 0 && now >= st.turnDeadline) {
       // 出牌超时：自动打出（优先刚摸的那张 = 手牌最后一张）
       const seat = st.turn;
       const hand = st.hands[seat];
@@ -462,6 +500,14 @@ class KawuxingEngine implements GameEngine {
 
   // ---------- 视图 / 持久化 ----------
 
+  /** 暗杠对他人只露牌背（tiles 用 "back" 占位），本人看全牌面 */
+  maskMeld(m: Meld, viewer: number | null): Meld {
+    if (m.kind === "an" && m.seat !== viewer) {
+      return { ...m, tiles: m.tiles.map(() => "back" as Tile) };
+    }
+    return m;
+  }
+
   view(seat: number | null): any {
     const st = this.st;
     const base: any = {
@@ -469,12 +515,17 @@ class KawuxingEngine implements GameEngine {
       phase: st.phase,
       round: st.round,
       dealer: st.dealer,
+      active: [...st.active],
+      sittingOut: this.sittingOut(),
       turn: st.turn,
       players: this.names.map((n, i) => ({
         seat: i,
-        name: this.nameOf(i),
+        name: n,
         points: st.points[i],
-        melds: this.meldsOf(i),
+        active: st.active.includes(i),
+        sittingOut: n !== null && !st.active.includes(i),
+        handCount: st.hands[i]?.length ?? 0,
+        melds: this.meldsOf(i).map((m) => this.maskMeld(m, seat)),
       })),
       wallRemaining: st.wall.length,
       lastDiscard: st.lastDiscard,
@@ -521,7 +572,7 @@ class KawuxingEngine implements GameEngine {
       hand: sortHand(rest),
       drawnTile,
       handCounts: st.hands.map((h) => h.length),
-      meldsAll: st.melds,
+      meldsAll: st.melds.map((m) => this.maskMeld(m, seat)),
       discards: st.discards,
       pending: st.pending
         ? {
@@ -546,6 +597,18 @@ class KawuxingEngine implements GameEngine {
   load(data: any) {
     this.st = data.st;
     this.names = data.names ?? this.names;
+    // 旧存档迁移：三人时代的数组补到当前座位数，active 缺省为前三座
+    const n = Math.max(3, this.names.length);
+    this.names = Array.from({ length: n }, (_, i) => this.names[i] ?? null);
+    const pad = (arr: any[], fill: () => any) =>
+      Array.from({ length: n }, (_, i) => arr?.[i] ?? fill());
+    this.st.hands = pad(this.st.hands, () => []);
+    this.st.discards = pad(this.st.discards, () => []);
+    this.st.points = pad(this.st.points, () => 0);
+    if (!Array.isArray(this.st.active) || this.st.active.length !== 3) {
+      this.st.active = [0, 1, 2];
+    }
+    if (!this.st.active.includes(this.st.dealer)) this.st.dealer = this.st.active[0];
   }
 
   finished(): boolean {
@@ -557,7 +620,7 @@ export const kawuxingFactory: GameFactory = {
   key: "kawuxing",
   name: "卡五星",
   minPlayers: 3,
-  maxPlayers: 3,
+  maxPlayers: 4,
   create(init: EngineInit) {
     return new KawuxingEngine(init);
   },

@@ -1,22 +1,35 @@
 const $ = (s) => document.querySelector(s);
 let ws = null;
 let view = null;
-let selected = null;
+let roomInfo = null;
+let selectedEl = null;
 let mySeat = -1;
 let roomCode = "";
 let myName = "";
+let reconnectTimer = null;
+let reconnectDelay = 1500;
+let pingTimer = null;
+let stopReconnect = false;
 
 const SUIT_CLASS = { d: "td", b: "tb", z: "tz" };
 
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
 function tileText(t) {
+  if (t === "back") return "牌背";
   const s = t[0], n = t.slice(1);
   if (s === "d") return n + "筒";
   if (s === "b") return n + "条";
   return { 1: "红中", 2: "发财", 3: "白板" }[n] || t;
 }
 
-// 竖排牌面：数字在上、花色在下；字牌单字大号
+// 竖排牌面：数字在上、花色在下；字牌单字大号；back 为牌背（他人暗杠）
 function tileInner(t) {
+  if (t === "back") return `<span class="rank zi">🀫</span>`;
   const s = t[0], n = t.slice(1);
   if (s === "d") return `<span class="rank">${n}</span><span class="suit">筒</span>`;
   if (s === "b") return `<span class="rank">${n}</span><span class="suit">条</span>`;
@@ -28,23 +41,84 @@ function makeTile(t, cls) {
   const b = document.createElement("button");
   b.className = "tile " + (SUIT_CLASS[t[0]] || "") + (cls ? " " + cls : "");
   b.innerHTML = tileInner(t);
+  b.title = tileText(t);
   return b;
+}
+
+function makeMini(t) {
+  const cls = t === "back" ? "back" : SUIT_CLASS[t[0]] || "";
+  return `<span class="tile mini ${cls}" title="${tileText(t)}">${tileInner(t)}</span>`;
+}
+
+function meldLabel(m) {
+  if (m.type === "peng") return "碰";
+  return { ming: "明杠", an: "暗杠", bu: "补杠" }[m.kind] || "杠";
+}
+
+// 碰/杠牌组：标签 + 一组小牌面（不再是文字连写）
+function meldGroup(m) {
+  const tiles = (m.tiles || []).map(makeMini).join("");
+  return `<span class="meldgroup ${escapeHtml(m.type)} ${escapeHtml(m.kind || "")}">` +
+    `<span class="meldlabel">${meldLabel(m)}</span>${tiles}</span>`;
+}
+
+function setStatus(text) {
+  const el = $("#connStatus");
+  if (el) el.textContent = text;
 }
 
 function connect(room, name) {
   roomCode = room;
   myName = name;
+  stopReconnect = false;
+  clearTimeout(reconnectTimer);
+  clearInterval(pingTimer);
+  if (ws) {
+    ws.onclose = null;
+    try { ws.close(); } catch {}
+  }
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const token = sessionStorage.getItem(`gameplat:${room}:token`) || "";
+  setStatus("连接中…");
   ws = new WebSocket(proto + location.host + "/api/ws?room=" + encodeURIComponent(room));
-  ws.onopen = () => ws.send(JSON.stringify({ t: "join", name }));
+  ws.onopen = () => {
+    reconnectDelay = 1500;
+    setStatus("已连接");
+    ws.send(JSON.stringify({ t: "join", name, token }));
+    pingTimer = setInterval(() => send({ t: "ping" }), 25000);
+  };
   ws.onmessage = (e) => {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
-    if (m.t === "err") { alert(m.msg); return; }
-    if (m.t === "lobby") renderLobby(m);
-    if (m.t === "state") { view = m.s; mySeat = m.s.yourSeat ?? -1; render(); }
+    if (m.t === "err") {
+      if (m.fatal) stopReconnect = true;
+      setStatus(m.msg);
+      alert(m.msg);
+      return;
+    }
+    if (m.t === "joined") {
+      mySeat = m.seat;
+      if (m.token) sessionStorage.setItem(`gameplat:${roomCode}:token`, m.token);
+      return;
+    }
+    if (m.t === "lobby") { roomInfo = m.room || null; renderLobby(m); }
+    if (m.t === "state") {
+      view = m.s;
+      roomInfo = m.room || null;
+      mySeat = m.s.yourSeat ?? mySeat;
+      render();
+    }
   };
-  ws.onclose = () => { setTimeout(() => connect(room, name), 1500); };
+  ws.onclose = (ev) => {
+    clearInterval(pingTimer);
+    if (stopReconnect || ev.code === 4001 || ev.code === 4002) {
+      setStatus(ev.code === 4001 ? "座位已在其它设备接管" : "连接已关闭，刷新页面可重新加入");
+      return;
+    }
+    setStatus("断线，正在重连…");
+    reconnectTimer = setTimeout(() => connect(room, name), reconnectDelay);
+    reconnectDelay = Math.min(15000, Math.round(reconnectDelay * 1.6));
+  };
 }
 
 function send(o) {
@@ -73,18 +147,39 @@ setInterval(() => {
   });
 }, 1000);
 
+// ---------- 开局权限（与服务端 startInfo 对齐） ----------
+
+function canIStart() {
+  const r = roomInfo;
+  if (!r || !r.canStart || mySeat < 0) return false;
+  if (!r.activeNext.includes(mySeat)) return false;
+  return mySeat === r.nextDealer || !r.dealerOnline;
+}
+
+function seatName(seats, i) {
+  return (seats && seats[i]) || `座位${i + 1}`;
+}
+
 // ---------- 大厅 ----------
 
 function renderLobby(m) {
   enterBoard(roomCode);
   $("#claimOverlay").classList.add("hidden");
-  mySeat = m.yourSeat ?? -1;
+  mySeat = m.yourSeat ?? mySeat;
+  const r = roomInfo || {};
   const el = $("#players");
   el.innerHTML = "";
   m.seats.forEach((n, i) => {
     const d = document.createElement("div");
-    d.className = "player" + (i === 0 ? " dealer" : "");
-    d.innerHTML = `<b>座位${i + 1}${i === 0 ? "（庄）" : ""}</b><span>${n || "空位"}</span>`;
+    const badges = [];
+    if (i === r.nextDealer) badges.push("庄");
+    if (i === r.nextSittingOut) badges.push("轮空");
+    if (i === mySeat) badges.push("我");
+    d.className = "player" + (i === r.nextDealer ? " dealer" : "") +
+      (i === r.nextSittingOut ? " sitting" : "") + (i === mySeat ? " me" : "");
+    d.innerHTML = `<b>${escapeHtml(n || "空位")}</b>` +
+      `<span>${badges.join(" · ") || `座位${i + 1}`}</span>` +
+      `<span>${(m.points && m.points[i]) || 0} 分</span>`;
     el.appendChild(d);
   });
   const count = m.seats.filter(Boolean).length;
@@ -92,14 +187,18 @@ function renderLobby(m) {
   const hint = $("#lobbyHint");
   if (count < 3) {
     btn.classList.add("hidden");
-    hint.textContent = `等待玩家加入（${count}/3）…`;
-  } else if (mySeat === 0) {
+    hint.textContent = `等待玩家加入（${count}/4，四人房间，三人即可开局）…`;
+  } else if (canIStart()) {
     btn.classList.remove("hidden");
     btn.textContent = "开始牌局（庄家）";
-    hint.textContent = "";
+    hint.textContent = count === 4
+      ? `四人齐，三人上场，${seatName(m.seats, r.nextSittingOut)} 本局轮空`
+      : "三人齐，可开局；再来一位则四人轮空";
   } else {
     btn.classList.add("hidden");
-    hint.textContent = `等待庄家 ${m.seats[0] || "座位1"} 开局…`;
+    hint.textContent = mySeat === r.nextSittingOut
+      ? `本局你轮空，等庄家 ${seatName(m.seats, r.nextDealer)} 开局后观战`
+      : `等待庄家 ${seatName(m.seats, r.nextDealer)} 开局…`;
   }
 }
 
@@ -107,64 +206,75 @@ function renderLobby(m) {
 
 function render() {
   const v = view;
-  // 牌局视图下不显示大厅开局按钮
   $("#startBtn").classList.add("hidden");
   $("#lobbyHint").textContent = "";
   const pl = $("#players");
   pl.innerHTML = "";
   v.players.forEach((p) => {
     const d = document.createElement("div");
-    d.className = "player" + (p.seat === v.turn ? " turn" : "") + (p.seat === mySeat ? " me" : "");
-    d.innerHTML = `<b>${p.name}</b><span>${p.points} 分</span>`;
+    const badges = [];
+    if (p.seat === v.dealer) badges.push("庄");
+    if (p.sittingOut) badges.push("轮空");
+    if (p.seat === mySeat) badges.push("我");
+    if (p.active && v.phase === "playing") badges.push(`${p.handCount} 张`);
+    d.className = "player" + (p.seat === v.turn ? " turn" : "") +
+      (p.seat === mySeat ? " me" : "") + (p.sittingOut ? " sitting" : "");
+    d.innerHTML = `<b>${escapeHtml(p.name || "空位")}</b>` +
+      `<span>${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}</span>`;
     pl.appendChild(d);
   });
-  $("#wallinfo").textContent = `余牌 ${v.wallRemaining} · 第 ${v.round + 1} 局`;
+  const dealerName = v.players[v.dealer] ? v.players[v.dealer].name : "";
+  const sitterName = v.sittingOut >= 0 && v.players[v.sittingOut]
+    ? v.players[v.sittingOut].name : "";
+  $("#wallinfo").textContent =
+    `余牌 ${v.wallRemaining} · 第 ${v.round + 1} 局 · 庄家 ${dealerName || ""}` +
+    (sitterName ? ` · ${sitterName} 轮空` : "");
 
   const ml = $("#melds");
   ml.innerHTML = "";
+  let anyMeld = false;
   v.players.forEach((p) => {
     const mine = (v.meldsAll || []).filter((m) => m.seat === p.seat);
     if (!mine.length) return;
+    anyMeld = true;
     const d = document.createElement("div");
     d.className = "meldrow";
-    d.innerHTML = `<span class="pname">${p.name}：</span>` + mine.map((m) =>
-      `<span class="meld ${m.type}">${m.tiles.map(tileText).join("")}</span>`).join(" ");
+    d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")}</span>` +
+      mine.map(meldGroup).join("");
     ml.appendChild(d);
   });
+  if (!anyMeld) ml.innerHTML = `<div class="dimrow">暂无碰 / 杠</div>`;
 
   const dl = $("#discards");
   dl.innerHTML = "";
   v.discards.forEach((pile, i) => {
+    const p = v.players[i];
+    if (!p || (!p.active && !pile.length)) return;
     const d = document.createElement("div");
     d.className = "discardrow";
-    d.innerHTML = `<span class="pname">${v.players[i].name}：</span>` +
-      (pile.length
-        ? pile.map((t) => makeMini(t)).join("")
-        : "<span class='dim'>（无）</span>");
+    d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")}</span>` +
+      (pile.length ? pile.map(makeMini).join("") : "<span class='dim'>（无）</span>");
     dl.appendChild(d);
   });
 
   renderHand(v);
   renderActions();
-  $("#log").innerHTML = (v.log || []).slice(-12).map((l) => `<div>${l}</div>`).join("");
-}
-
-function makeMini(t) {
-  return `<span class="tile mini ${SUIT_CLASS[t[0]] || ""}">${tileInner(t)}</span>`;
+  $("#log").innerHTML = (v.log || []).slice(-12)
+    .map((l) => `<div>${escapeHtml(l)}</div>`).join("");
 }
 
 function renderHand(v) {
   const h = $("#hand");
   h.innerHTML = "";
-  selected = null;
+  selectedEl = null;
   const addHandTile = (t, cls) => {
     const b = makeTile(t, cls);
     b.onclick = () => {
-      if (selected === t) {
-        selected = null;
+      if (selectedEl === b) {
+        selectedEl = null;
         send({ t: "act", type: "discard", tile: t });
       } else {
-        selected = t;
+        selectedEl = b;
         [...h.querySelectorAll(".tile")].forEach((c) => c.classList.remove("sel"));
         b.classList.add("sel");
       }
@@ -185,35 +295,50 @@ function renderActions() {
   const a = $("#actions");
   a.innerHTML = "";
   const ov = $("#claimOverlay");
+  const r = roomInfo || {};
+  const seats = r.seats || view.players.map((p) => p.name);
 
   if (!view || view.phase !== "playing") {
     ov.classList.add("hidden");
     if (view && view.lastWin) {
       const w = view.players[view.lastWin.seat];
       const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
-      a.innerHTML = `<span class="result">${w.name} ${byText} ${tileText(view.lastWin.tile)}（${view.lastWin.fans.join("、")}）</span>`;
+      a.innerHTML = `<span class="result">${escapeHtml(w.name || "")} ${byText} ` +
+        `${makeMini(view.lastWin.tile)}（${escapeHtml(view.lastWin.fans.join("、"))}）` +
+        ` 赢者下一局轮空</span>`;
+    } else if (view) {
+      a.innerHTML = `<span class="result">荒庄流局，轮空者不变</span>`;
     }
     if (view && mySeat >= 0) {
-      // 只有下一局的庄家能开"再来一局"
-      const nextDealer = ((view.round + 1) % 3 + 3) % 3;
-      if (mySeat === nextDealer) {
+      if (canIStart()) {
         const b = document.createElement("button");
         b.className = "primary";
         b.textContent = "再来一局（庄家）";
         b.onclick = () => send({ t: "start" });
         a.appendChild(b);
+      } else if (mySeat === r.nextSittingOut) {
+        a.innerHTML += `<span class="dim">下一局你轮空，等庄家 ${escapeHtml(seatName(seats, r.nextDealer))} 开局</span>`;
       } else {
-        const nm = view.players[nextDealer] ? view.players[nextDealer].name : `座位${nextDealer + 1}`;
-        a.innerHTML += `<span class="dim">等待庄家 ${nm} 开局…</span>`;
+        a.innerHTML += `<span class="dim">等待庄家 ${escapeHtml(seatName(seats, r.nextDealer))} 开局…</span>`;
       }
     }
+    return;
+  }
+
+  // 本局轮空：观战
+  if (view.sittingOut === mySeat) {
+    ov.classList.add("hidden");
+    a.innerHTML = `<span class="dim">本局轮空，观战中，下一局上场</span>`;
     return;
   }
 
   // 碰/杠/胡 大按钮弹窗
   if (view.pending && view.pending.myOptions && view.pending.myOptions.length) {
     ov.classList.remove("hidden");
-    $("#claimTitle").innerHTML = `有人打出 <span class="ptile">${tileText(view.pending.tile)}</span>`;
+    const fromName = view.players[view.pending.from]
+      ? view.players[view.pending.from].name : "";
+    $("#claimTitle").innerHTML =
+      `${escapeHtml(fromName || "")} 打出 ${makeMini(view.pending.tile)}`;
     const cc = $("#claimCount");
     cc.dataset.deadline = view.pending.deadlineMs;
     cc.textContent = view.pending.waitSec + "s";
@@ -249,19 +374,25 @@ function renderActions() {
       }
       (so.bugang || []).forEach((t) => {
         const b = document.createElement("button");
-        b.textContent = `补杠 ${tileText(t)}`;
+        b.className = "tilebtn";
+        b.innerHTML = `补杠 ${makeMini(t)}`;
         b.onclick = () => send({ t: "act", type: "bugang", tile: t });
         a.appendChild(b);
       });
       (so.angang || []).forEach((t) => {
         const b = document.createElement("button");
-        b.textContent = `暗杠 ${tileText(t)}`;
+        b.className = "tilebtn";
+        b.innerHTML = `暗杠 ${makeMini(t)}`;
         b.onclick = () => send({ t: "act", type: "angang", tile: t });
         a.appendChild(b);
       });
     }
     if (view.ting && view.ting.length) {
-      a.innerHTML += `<span class="dim ting">听：${view.ting.map(tileText).join(" ")}</span>`;
+      // 用 appendChild 而非 innerHTML +=，否则会清空上面按钮的 onclick
+      const s = document.createElement("span");
+      s.className = "dim ting";
+      s.innerHTML = `听 ${view.ting.map(makeMini).join("")}`;
+      a.appendChild(s);
     }
     return;
   }
@@ -270,25 +401,42 @@ function renderActions() {
     a.innerHTML = `<span class="dim">等待其他人响应 ${cdSpan(view.pending.deadlineMs)}</span>`;
   } else {
     const name = view.players[view.turn] ? view.players[view.turn].name : "";
-    a.innerHTML = `<span class="dim">等待 ${name} 出牌 ${cdSpan(view.turnDeadline)}</span>`;
+    a.innerHTML = `<span class="dim">等待 ${escapeHtml(name || "")} 出牌 ${cdSpan(view.turnDeadline)}</span>`;
   }
 }
 
 // ---------- 启动 ----------
 
+function readName() {
+  const name = $("#name").value.trim().slice(0, 12);
+  if (!name) { alert("先填昵称"); return null; }
+  localStorage.setItem("gameplat:name", name);
+  return name;
+}
+
 $("#createBtn").onclick = async () => {
-  const name = $("#name").value.trim() || "玩家";
-  const r = await fetch("/api/newroom");
-  const { code } = await r.json();
-  history.replaceState(null, "", "?room=" + code);
-  enterBoard(code);
-  connect(code, name);
+  const name = readName();
+  if (!name) return;
+  try {
+    const r = await fetch("/api/newroom");
+    if (!r.ok) throw new Error("newroom failed");
+    const { code } = await r.json();
+    history.replaceState(null, "", "?room=" + code);
+    enterBoard(code);
+    connect(code, name);
+  } catch {
+    alert("创建房间失败，请重试");
+  }
 };
 
 $("#joinBtn").onclick = () => {
   const code = ($("#room").value || "").toUpperCase().trim();
-  if (!/^[A-Z0-9]{4}$/.test(code)) { alert("房间号是 4 位字母数字"); return; }
-  const name = $("#name").value.trim() || "玩家";
+  if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/.test(code)) {
+    alert("房间号是 4 位（不含 0/1/2/I/L/O）");
+    return;
+  }
+  const name = readName();
+  if (!name) return;
   history.replaceState(null, "", "?room=" + code);
   enterBoard(code);
   connect(code, name);
@@ -300,3 +448,5 @@ const params = new URLSearchParams(location.search);
 if (params.get("room")) {
   $("#room").value = params.get("room").toUpperCase();
 }
+const savedName = localStorage.getItem("gameplat:name");
+if (savedName) $("#name").value = savedName;

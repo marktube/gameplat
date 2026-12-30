@@ -19,6 +19,10 @@ export interface EngineInit {
   names: (string | null)[];
   points: number[];
   round: number;
+  /** 本局上场的座位（房间座位号）；缺省为全部座位。卡五星四人房间三人上场时由 RoomDO 给出 */
+  active?: number[];
+  /** 本局庄家座位；缺省由引擎按局数轮换 */
+  dealer?: number;
 }
 
 export interface GameEngine {

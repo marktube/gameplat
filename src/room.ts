@@ -1,8 +1,9 @@
 // RoomDO：通用游戏房间壳子
-// - 一个房间 = 一个 Durable Object（按房间码 idFromName）
-// - WebSocket hibernation：空闲连接不计费
+// - 一个房间 = 一个 Durable Object（按房间码 idFromName），四人房间
+// - WebSocket hibernation：空闲连接不计费；座位靠 attachment + 重连令牌恢复
 // - 牌局状态持久化到 DO storage，DO 休眠/重启后自动恢复
 // - 游戏本体通过 registry 注入，本文件不包含任何具体游戏规则
+//   （卡五星的"三人上场、赢者轮空"在这里决定每局 active 座位，规则细节在引擎里）
 import { GAMES } from "./engine/registry.ts";
 import type { GameEngine } from "./engine/types.ts";
 
@@ -11,15 +12,26 @@ interface Env {
   ASSETS: Fetcher;
 }
 
+const SEAT_COUNT = 4;
+const MAX_CONNECTIONS = 16;
+const MAX_MESSAGE_BYTES = 4096;
+
+function pad<T>(arr: any, fill: T): T[] {
+  return Array.from({ length: SEAT_COUNT }, (_, i) => (Array.isArray(arr) ? arr[i] ?? fill : fill));
+}
+
 export class RoomDO {
   state: DurableObjectState;
   env: Env;
   loaded = false;
+  loadPromise: Promise<void> | null = null;
+  queue: Promise<unknown> = Promise.resolve();
   gameKey = "kawuxing";
-  seats: (string | null)[] = [null, null, null];
+  seats: (string | null)[] = pad(null, null);
+  seatTokens: (string | null)[] = pad(null, null);
   engine: GameEngine | null = null;
   round = 0;
-  points: number[] = [0, 0, 0];
+  points: number[] = pad(null, 0);
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
@@ -28,13 +40,25 @@ export class RoomDO {
 
   // ---------- 状态加载 / 持久化 ----------
 
+  ensureLoaded(): Promise<void> {
+    if (this.loaded) return Promise.resolve();
+    if (!this.loadPromise) {
+      this.loadPromise = this.load().catch((e) => {
+        this.loadPromise = null;
+        throw e;
+      });
+    }
+    return this.loadPromise;
+  }
+
   async load() {
     const meta: any = (await this.state.storage.get("meta")) ?? null;
     if (meta) {
       this.gameKey = meta.game ?? "kawuxing";
-      this.seats = meta.seats ?? [null, null, null];
+      this.seats = pad(meta.seats, null);
+      this.seatTokens = pad(meta.seatTokens, null);
       this.round = meta.round ?? 0;
-      this.points = meta.points ?? [0, 0, 0];
+      this.points = pad(meta.points, 0);
     }
     const saved: any = await this.state.storage.get("engine");
     if (saved) {
@@ -42,33 +66,58 @@ export class RoomDO {
       if (f) {
         const st = saved.st ?? {};
         this.engine = f.create({
-          names: saved.names ?? this.seats,
-          points: st.points ?? this.points,
+          names: pad(saved.names ?? this.seats, null),
+          points: pad(st.points ?? this.points, 0),
           round: st.round ?? this.round,
+          active: st.active,
+          dealer: st.dealer,
         });
         this.engine.load(saved);
+        this.points = pad(st.points ?? this.points, 0);
+        this.round = st.round ?? this.round;
       }
     }
     this.loaded = true;
   }
 
   async persist() {
-    await this.state.storage.put("meta", {
-      game: this.gameKey,
-      seats: this.seats,
-      round: this.round,
-      points: this.points,
-    });
+    let engineSave: unknown = null;
     if (this.engine) {
-      await this.state.storage.put("engine", this.engine.save());
+      engineSave = this.engine.save();
+      const st: any = (engineSave as any)?.st ?? {};
+      this.points = pad(st.points ?? this.points, 0);
+      this.round = st.round ?? this.round;
     }
+    // meta 与 engine 单次批量写，避免中途失败造成两者状态分裂
+    await this.state.storage.put({
+      meta: {
+        game: this.gameKey,
+        seats: this.seats,
+        seatTokens: this.seatTokens,
+        round: this.round,
+        points: this.points,
+      },
+      ...(this.engine ? { engine: engineSave } : {}),
+    });
+  }
+
+  /** 所有写操作串行执行，避免 join/start/act/alarm 在 await 间隙交错 */
+  enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.queue.then(fn, fn);
+    this.queue = p.then(
+      () => undefined,
+      () => undefined
+    );
+    return p;
   }
 
   // ---------- WebSocket 入口 ----------
 
   async fetch(req: Request): Promise<Response> {
-    if (!this.loaded) await this.load();
     if ((req.headers.get("Upgrade") ?? "").toLowerCase() === "websocket") {
+      if (this.state.getWebSockets().length >= MAX_CONNECTIONS) {
+        return new Response("room connection limit", { status: 429 });
+      }
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
       (pair[1] as any).serializeAttachment({ seat: -1 });
@@ -78,67 +127,89 @@ export class RoomDO {
   }
 
   attOf(ws: WebSocket): { seat: number } {
-    const w = ws as any;
-    let a: any = null;
     try {
-      a = w.deserializeAttachment ? w.deserializeAttachment() : w.serializeAttachment();
+      const a = (ws as any).deserializeAttachment?.();
+      return a && typeof a === "object" && Number.isInteger(a.seat) ? a : { seat: -1 };
     } catch {
-      a = null;
+      return { seat: -1 };
     }
-    return a && typeof a === "object" ? a : { seat: -1 };
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-    if (!this.loaded) await this.load();
-    let msg: any;
-    try {
-      msg = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
-    } catch {
-      return;
-    }
-    const seat = this.attOf(ws).seat;
-    try {
-      if (msg.t === "ping") {
-        ws.send(JSON.stringify({ t: "pong" }));
-        return;
-      }
-      if (msg.t === "join") {
-        await this.join(ws, msg.name);
-        return;
-      }
-      if (seat < 0) {
-        this.sendErr(ws, "请先加入房间");
-        return;
-      }
-      if (msg.t === "start") {
-        await this.startGame(ws, seat);
-        return;
-      }
-      if (msg.t === "act" && this.engine) {
-        const r = this.engine.action(seat, {
-          type: String(msg.type ?? ""),
-          tile: msg.tile,
-          choice: msg.choice ?? null,
-        });
-        if (!r.ok) {
-          this.sendErr(ws, r.error ?? "动作无效");
+    return this.enqueue(async () => {
+      try {
+        await this.ensureLoaded();
+        const size = typeof message === "string" ? message.length : message.byteLength;
+        if (size > MAX_MESSAGE_BYTES) {
+          this.sendErr(ws, "消息过大");
           return;
         }
-        await this.afterChange();
-        return;
+        let msg: any;
+        try {
+          msg = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.t !== "string") return;
+        const seat = this.attOf(ws).seat;
+        if (msg.t === "ping") {
+          ws.send(JSON.stringify({ t: "pong" }));
+          return;
+        }
+        if (msg.t === "join") {
+          await this.join(ws, msg.name, msg.token);
+          return;
+        }
+        if (seat < 0) {
+          this.sendErr(ws, "请先加入房间");
+          return;
+        }
+        if (msg.t === "start") {
+          await this.startGame(ws, seat);
+          return;
+        }
+        if (msg.t === "act") {
+          if (!this.engine) {
+            this.sendErr(ws, "牌局还没开始");
+            return;
+          }
+          const type = typeof msg.type === "string" ? msg.type.slice(0, 16) : "";
+          const tile = typeof msg.tile === "string" ? msg.tile.slice(0, 4) : undefined;
+          const choice =
+            msg.choice === "hu" || msg.choice === "peng" || msg.choice === "gang"
+              ? msg.choice
+              : null;
+          const r = this.engine.action(seat, { type, tile, choice });
+          if (!r.ok) {
+            this.sendErr(ws, r.error ?? "动作无效");
+            return;
+          }
+          await this.afterChange();
+          return;
+        }
+        this.sendErr(ws, "未知消息");
+      } catch (e) {
+        console.error("webSocketMessage failed", e);
+        this.sendErr(ws, "服务器错误，请重试");
       }
-      this.sendErr(ws, "未知消息");
-    } catch (e: any) {
-      this.sendErr(ws, e?.message ?? "服务器错误");
-    }
+    });
   }
 
   async webSocketClose(ws: WebSocket) {
-    if (!this.loaded) await this.load();
+    return this.enqueue(() => this.handleDisconnect(ws));
+  }
+
+  async webSocketError(ws: WebSocket) {
+    return this.enqueue(() => this.handleDisconnect(ws));
+  }
+
+  async handleDisconnect(ws: WebSocket) {
+    await this.ensureLoaded();
     const seat = this.attOf(ws).seat;
-    // 大厅阶段断线释放座位；牌局中保留以便重连
-    if (seat >= 0 && !this.engine && !this.hasLive(seat, ws)) {
+    // 大厅或一局结束时断线释放座位；牌局进行中保留座位与令牌以便重连
+    if (seat >= 0 && !this.hasLive(seat, ws) && (!this.engine || this.engine.finished())) {
       this.seats[seat] = null;
+      this.seatTokens[seat] = null;
       await this.persist();
       this.broadcast();
     }
@@ -149,29 +220,111 @@ export class RoomDO {
   hasLive(seat: number, exclude?: WebSocket): boolean {
     return this.state.getWebSockets().some((w) => {
       if (exclude && w === exclude) return false;
+      const rs = (w as any).readyState;
+      if (rs !== undefined && rs !== 1) return false;
       return this.attOf(w).seat === seat;
     });
   }
 
-  async join(ws: WebSocket, name: string) {
-    name = String(name ?? "").trim().slice(0, 12) || "玩家";
-    // 同名重连：优先接管没有活连接的座位
-    let seat = -1;
-    for (let i = 0; i < this.seats.length; i++) {
-      if (this.seats[i] === name && !this.hasLive(i, ws)) {
-        seat = i;
-        break;
-      }
-    }
-    if (seat < 0) seat = this.seats.indexOf(null);
-    if (seat < 0) {
-      this.sendErr(ws, "房间已满（3 人）");
+  async join(ws: WebSocket, rawName: unknown, rawToken: unknown) {
+    const name = (typeof rawName === "string" ? rawName : "").trim().slice(0, 12) || "玩家";
+    const token = typeof rawToken === "string" ? rawToken.slice(0, 64) : "";
+
+    // 同一连接重复 join：不重复占座
+    const current = this.attOf(ws).seat;
+    if (current >= 0 && this.seats[current] !== null) {
+      this.sendJoined(ws, current);
+      this.broadcast();
       return;
     }
+
+    let seat = -1;
+    // 1) 令牌验身：接管原座位（换设备/切网重连），踢掉旧连接
+    if (token) {
+      const idx = this.seatTokens.indexOf(token);
+      if (idx >= 0 && this.seats[idx] !== null) seat = idx;
+    }
+    // 2) 同名重连（令牌丢失时）：座位无活连接才可接管；有人在线则拒绝串号
+    if (seat < 0) {
+      const idx = this.seats.indexOf(name);
+      if (idx >= 0) {
+        if (this.hasLive(idx, ws)) {
+          this.sendErr(ws, `昵称「${name}」已在房间中，换个昵称或用原来的设备重连`, true);
+          try {
+            ws.close(4002, "name in use");
+          } catch {}
+          return;
+        }
+        seat = idx;
+      }
+    }
+    // 3) 新玩家占空位
+    if (seat < 0) seat = this.seats.indexOf(null);
+    if (seat < 0) {
+      this.sendErr(ws, "房间已满（4 人）", true);
+      try {
+        ws.close(4002, "room full");
+      } catch {}
+      return;
+    }
+
+    for (const w of this.state.getWebSockets()) {
+      if (w !== ws && this.attOf(w).seat === seat) {
+        try {
+          w.close(4001, "replaced by reconnect");
+        } catch {}
+      }
+    }
     this.seats[seat] = name;
+    this.seatTokens[seat] = crypto.randomUUID();
     (ws as any).serializeAttachment({ seat });
     await this.persist();
+    this.sendJoined(ws, seat);
     this.broadcast();
+  }
+
+  sendJoined(ws: WebSocket, seat: number) {
+    try {
+      ws.send(JSON.stringify({ t: "joined", seat, token: this.seatTokens[seat] }));
+    } catch {}
+  }
+
+  /**
+   * 下一局的轮空/上场/庄家安排：
+   * - 四人齐：三人上场；上一局赢者轮空，流局则轮空者不变，首局四号位轮空
+   * - 只有三人：全员上场，无人轮空
+   * - 庄家按座位顺序轮换到下一位上场玩家
+   */
+  startInfo() {
+    const occupied = this.seats
+      .map((n, i) => (n !== null ? i : -1))
+      .filter((i) => i >= 0);
+    const prev: any = this.engine ? (this.engine.save() as any)?.st : null;
+    const nextRound = this.engine ? (prev?.round ?? this.round) + 1 : this.round;
+    let sittingOut = -1;
+    if (occupied.length === SEAT_COUNT) {
+      if (prev?.lastWin && occupied.includes(prev.lastWin.seat)) {
+        sittingOut = prev.lastWin.seat;
+      } else if (Array.isArray(prev?.active)) {
+        sittingOut = occupied.find((s) => !prev.active.includes(s)) ?? occupied[SEAT_COUNT - 1];
+      } else {
+        sittingOut = occupied[SEAT_COUNT - 1];
+      }
+    }
+    const activeNext = occupied.filter((s) => s !== sittingOut);
+    let dealer = activeNext[0] ?? -1;
+    if (prev && Number.isInteger(prev.dealer) && activeNext.length > 0) {
+      dealer = activeNext.find((s) => s > prev.dealer) ?? activeNext[0];
+    }
+    return {
+      occupied,
+      nextRound,
+      sittingOut,
+      activeNext,
+      dealer,
+      dealerOnline: dealer >= 0 && this.hasLive(dealer),
+      canStart: occupied.length >= 3,
+    };
   }
 
   async startGame(ws: WebSocket, seat: number) {
@@ -184,65 +337,83 @@ export class RoomDO {
       this.broadcast(); // 已在牌局中，重发状态
       return;
     }
-    const joined = this.seats.filter((n) => n !== null).length;
-    if (joined < f.minPlayers) {
-      this.sendErr(ws, `人还没齐（${joined}/${f.minPlayers}）`);
+    const info = this.startInfo();
+    if (!info.canStart) {
+      this.sendErr(ws, `人还没齐（${info.occupied.length}/3）`);
       return;
     }
-    // 只有下一局的庄家才能开局（首局庄家 = 座位1，之后按局数轮换）
-    let nextRound = this.round;
-    if (this.engine) {
-      const saved: any = this.engine.save();
-      this.points = (saved.st?.points ?? this.points).map((x: number) => x);
-      nextRound = (saved.st?.round ?? this.round) + 1;
-    }
-    const nextDealer = ((nextRound % 3) + 3) % 3;
-    if (seat !== nextDealer) {
-      this.sendErr(ws, `只有庄家（${this.seats[nextDealer] || `座位${nextDealer + 1}`}）才能开局`);
+    if (!info.activeNext.includes(seat)) {
+      this.sendErr(ws, "你本局轮空，等庄家开局后观战，下一局上场");
       return;
     }
-    this.round = nextRound;
+    // 庄家在线时只有庄家能开局；庄家断线时上场玩家可代开，避免卡死
+    if (seat !== info.dealer && info.dealerOnline) {
+      this.sendErr(ws, `只有庄家（${this.seats[info.dealer] || `座位${info.dealer + 1}`}）才能开局`);
+      return;
+    }
+    this.round = info.nextRound;
     this.engine = f.create({
       names: [...this.seats],
-      points: this.points,
+      points: [...this.points],
       round: this.round,
+      active: info.activeNext,
+      dealer: info.dealer,
     });
     await this.afterChange();
   }
 
   async afterChange() {
     await this.persist();
-    // 响应超时闹钟
+    await this.scheduleAlarm();
+    this.broadcast();
+  }
+
+  async scheduleAlarm() {
     if (this.engine && !this.engine.finished()) {
       const v: any = this.engine.view(null);
       const deadline = v.pendingDeadline || v.turnDeadline || 0;
       if (deadline) {
         await this.state.storage.setAlarm(Math.max(Date.now() + 1000, deadline));
-      } else {
-        await this.state.storage.deleteAlarm();
+        return;
       }
-    } else {
-      await this.state.storage.deleteAlarm();
     }
-    this.broadcast();
+    await this.state.storage.deleteAlarm();
   }
 
   async alarm() {
-    if (!this.loaded) await this.load();
-    if (!this.engine) return;
-    if (this.engine.onTimeout()) {
-      await this.afterChange();
-    }
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      if (!this.engine || this.engine.finished()) return;
+      if (this.engine.onTimeout()) {
+        await this.afterChange();
+      } else {
+        // 闹钟提前触发：按真实期限重设
+        await this.scheduleAlarm();
+      }
+    });
   }
 
   // ---------- 广播 ----------
 
   broadcast() {
+    const info = this.startInfo();
+    const room = {
+      seats: this.seats,
+      points: this.points,
+      nextDealer: info.dealer,
+      nextSittingOut: info.sittingOut,
+      activeNext: info.activeNext,
+      dealerOnline: info.dealerOnline,
+      canStart: info.canStart,
+    };
     for (const ws of this.state.getWebSockets()) {
+      const seat = this.attOf(ws).seat;
+      if (seat < 0) continue; // 未入座连接不收牌局状态
       try {
-        const seat = this.attOf(ws).seat;
         if (this.engine) {
-          ws.send(JSON.stringify({ t: "state", s: this.engine.view(seat >= 0 ? seat : null) }));
+          ws.send(
+            JSON.stringify({ t: "state", s: this.engine.view(seat), room })
+          );
         } else {
           ws.send(
             JSON.stringify({
@@ -252,20 +423,21 @@ export class RoomDO {
               round: this.round,
               points: this.points,
               yourSeat: seat,
+              room,
             })
           );
         }
       } catch {
-        // 忽略单个连接的发送失败
+        try {
+          ws.close(1011, "send failed");
+        } catch {}
       }
     }
   }
 
-  sendErr(ws: WebSocket, msg: string) {
+  sendErr(ws: WebSocket, msg: string, fatal = false) {
     try {
-      ws.send(JSON.stringify({ t: "err", msg }));
-    } catch {
-      // ignore
-    }
+      ws.send(JSON.stringify({ t: "err", msg, fatal }));
+    } catch {}
   }
 }

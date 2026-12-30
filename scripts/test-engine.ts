@@ -21,7 +21,10 @@ else {
 // 1b) 视图：刚摸的牌单独分离（drawnTile），出牌截止时间已设置
 const v1: any = e.view(st.dealer);
 const lastTile = st.hands[st.dealer][st.hands[st.dealer].length - 1];
-if (v1.drawnTile === lastTile && !v1.hand.includes(lastTile) && v1.hand.length === 13) {
+// 注意手牌里可能有与刚摸牌同值的牌，不能用 includes 判断分离
+const recombined = [...v1.hand, v1.drawnTile].sort().join(",");
+const dealerHand = [...st.hands[st.dealer]].sort().join(",");
+if (v1.drawnTile === lastTile && v1.hand.length === 13 && recombined === dealerHand) {
   console.log("✓ 视图分离刚摸的牌（drawnTile，手牌 13 张）");
 } else {
   console.error(`✗ drawnTile 错误: drawn=${JSON.stringify(v1.drawnTile)} last=${lastTile} handLen=${v1.hand.length}`);
@@ -123,6 +126,14 @@ const t5 = st5.turn;
 st5.hands[t5] = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "z1", "z1", "z1", "z2"];
 st5.hands[(t5 + 1) % 3] = Array(13).fill("z1");
 st5.hands[(t5 + 2) % 3] = Array(13).fill("z1");
+// 未到期限时闹钟提前触发不应误判超时
+if (e5.onTimeout() === false && st5.discards[t5].length === 0) {
+  console.log("✓ 未到期 onTimeout 不误触发");
+} else {
+  console.error("✗ 未到期 onTimeout 误触发");
+  process.exit(1);
+}
+st5.turnDeadline = Date.now() - 1;
 const r5 = e5.onTimeout();
 const st5b: any = (e5 as any).st;
 if (
@@ -181,6 +192,76 @@ if (
   console.error(
     `✗ 明杠流程错误 r=${JSON.stringify(r6b)} turn=${st6c.turn} handLen=${st6c.hands[opp6].length}`
   );
+  process.exit(1);
+}
+
+// 8) 四人房间三人上场：座位3轮空，手牌为空；出牌推进跳过轮空者；轮空者不能动作
+const e7 = kawuxingFactory.create({
+  names: ["甲", "乙", "丙", "丁"],
+  points: [0, 0, 0, 0],
+  round: 0,
+  active: [0, 1, 2],
+  dealer: 0,
+});
+const st7: any = (e7 as any).st;
+const v7: any = e7.view(3);
+if (
+  st7.hands[0].length === 14 && st7.hands[1].length === 13 &&
+  st7.hands[2].length === 13 && st7.hands[3].length === 0 &&
+  v7.sittingOut === 3 && v7.players[3].sittingOut === true
+) {
+  console.log("✓ 四人房间三人上场（轮空者无手牌）");
+} else {
+  console.error(`✗ 四人上场错误 hands=${JSON.stringify(st7.hands.map((h: any) => h.length))} sitting=${v7.sittingOut}`);
+  process.exit(1);
+}
+if (!e7.action(3, { type: "discard", tile: "d1" }).ok) {
+  console.log("✓ 轮空者不能出牌");
+} else {
+  console.error("✗ 轮空者居然能出牌");
+  process.exit(1);
+}
+// 庄家(0)出牌无人响应 → 下家1摸牌；再让2出牌 → 跳过轮空3回到0
+st7.hands[0] = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "z1", "z1", "z1", "z2"];
+st7.hands[1] = Array(13).fill("z3");
+st7.hands[2] = ["b9", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "z2", "z2"];
+st7.turn = 2;
+st7.drew = true;
+st7.hands[2].push("z3");
+const r7 = e7.action(2, { type: "discard", tile: "b9" });
+if (r7.ok && st7.turn === 0 && st7.hands[3].length === 0) {
+  console.log("✓ 出牌推进跳过轮空者（2 → 0）");
+} else {
+  console.error(`✗ 推进未跳过轮空 r=${JSON.stringify(r7)} turn=${st7.turn}`);
+  process.exit(1);
+}
+
+// 9) 暗杠脱敏：他人视图只见牌背，本人见全牌面；杠分不扣轮空者
+const e8 = kawuxingFactory.create({
+  names: ["甲", "乙", "丙", "丁"],
+  points: [0, 0, 0, 10],
+  round: 0,
+  active: [0, 1, 2],
+  dealer: 0,
+});
+const st8: any = (e8 as any).st;
+st8.hands[0] = ["d9", "d9", "d9", "d9", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3"];
+st8.turn = 0;
+st8.drew = true;
+const r8 = e8.action(0, { type: "angang", tile: "d9" });
+const v8other: any = e8.view(1);
+const v8mine: any = e8.view(0);
+const meldOther = v8other.meldsAll.find((m: any) => m.kind === "an");
+const meldMine = v8mine.meldsAll.find((m: any) => m.kind === "an");
+if (
+  r8.ok &&
+  meldOther && meldOther.tiles.every((t: string) => t === "back") &&
+  meldMine && meldMine.tiles.every((t: string) => t === "d9") &&
+  st8.points[3] === 10 && st8.points[0] === 4
+) {
+  console.log("✓ 暗杠对他人脱敏为牌背，杠分不扣轮空者");
+} else {
+  console.error(`✗ 暗杠脱敏错误 r=${JSON.stringify(r8)} other=${JSON.stringify(meldOther)} points=${JSON.stringify(st8.points)}`);
   process.exit(1);
 }
 
