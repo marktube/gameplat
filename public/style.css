@@ -182,7 +182,7 @@ button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 26px; h
 }
 
 /* 手机横屏三栏（压缩版）：左玩家竖排，中牌桌+手牌，右日志；高度有限纵向压缩 */
-@media (orientation: landscape) and (max-height: 540px) {
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
   body { padding: 6px 10px; }
   .panel { max-width: none; }
   #board:not(.hidden) {
@@ -337,9 +337,9 @@ body:not(.debug) #players, body:not(.debug) #log { display: none !important; }
 }
 
 /* 手机横屏：压缩围桌；debug 三栏 */
-@media (orientation: landscape) and (max-height: 540px) {
-  .stage:has(.river) { min-height: 240px; }
-  .river { width: min(340px, 62%); }
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .stage:has(.river) { min-height: 0; }
+  .river { width: min(218px, 58%); }
   .discardzone .pile { max-width: calc(6 * 21px); }
   .discardzone .tile.mini { width: 19px; height: 27px; }
   .centerpanel { width: 84px; height: 84px; }
@@ -362,36 +362,42 @@ body:not(.debug) #players, body:not(.debug) #log { display: none !important; }
   body:not(.debug) #board:not(.hidden) { display: block; }
 }
 
-/* 手机竖屏：单栏列表式（座位卡 2x2、弃牌分区行、日志默认藏） */
+/* 手机竖屏：默认横屏布局——牌桌容器旋转 90° 按横屏尺寸排版，横拿手机即正常；
+   登录页不旋转（方便竖屏输入昵称/房间号）；弹窗同步旋转 */
 @media (max-width: 640px) and (orientation: portrait) {
-  .stage { display: flex; flex-direction: column; gap: 6px; }
-  .stage .seatcard { position: static; transform: none; max-width: none; }
-  .backs { display: none !important; }
-  .stage .meldcorner { position: static; max-width: none; text-align: left !important; }
-  .meldcorner .pname { display: inline; }
-  .river { width: 100%; aspect-ratio: auto; display: flex; flex-direction: column; gap: 4px; }
-  .stage .discardzone { position: static; transform: none; display: flex; align-items: flex-start; gap: 4px; }
-  .discardzone .pname { display: inline; min-width: 3em; padding-top: 6px; }
-  .discardzone .pile { width: auto; flex: 1; }
-  .discardzone .tile.mini { width: 26px; height: 36px; }
-  .stage .centerpanel {
-    position: static; transform: none; width: 100%; height: auto;
-    flex-direction: row; gap: 10px; padding: 6px 10px; order: -1;
+  body:has(#board:not(.hidden)) { overflow: hidden; }
+  #board:not(.hidden) {
+    position: fixed; top: 0; left: 100vw; left: 100dvw;
+    width: 100vh; width: 100dvh;
+    height: 100vw; height: 100dvw;
+    max-width: none; padding: 6px 10px; overflow: hidden;
+    transform: rotate(90deg); transform-origin: 0 0;
   }
-  .cp-wall { font-size: 22px; }
-  .actions { justify-content: center; }
+  .overlay {
+    inset: auto; top: 0; left: 100vw; left: 100dvw;
+    width: 100vh; width: 100dvh;
+    height: 100vw; height: 100dvw;
+    transform: rotate(90deg); transform-origin: 0 0;
+  }
 }
 
 .seatcard img.avatar { object-fit: cover; object-position: top center; background: #22392f; }
 
 /* 顶部牌背与牌河错开；debug 窄中列时缩小牌河/座位卡防重叠 */
 .river { margin-top: 46px; }
-@media (orientation: landscape) and (max-height: 540px) { .river { margin-top: 30px; } }
-@media (max-width: 640px) and (orientation: portrait) { .river { margin-top: 0; } }
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) { .river { margin-top: 22px; } }
 @media (min-width: 1024px) and (max-width: 1320px) {
   body.debug .river { width: min(520px, 88%); }
   body.debug .centerpanel { width: 104px; height: 104px; }
   body.debug .seatcard { max-width: 168px; }
   body.debug .backs.pos-left { left: 6%; }
   body.debug .backs.pos-right { right: 6%; }
+}
+
+/* 牌河尺寸随可用高度：横屏用 dvh、竖屏旋转后用 dvw，避免挤出手牌 */
+@media (orientation: landscape) and (max-height: 540px) {
+  .river { width: min(300px, 58%, calc(100dvh - 162px)); }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(300px, 58%, calc(100dvw - 162px)); }
 }
