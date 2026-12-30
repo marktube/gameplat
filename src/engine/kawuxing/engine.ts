@@ -80,7 +80,7 @@ interface KWState {
   lastWin: WinInfo | null;
   /** 一炮多响时全部赢家；单赢时与 lastWin 同一人 */
   lastWins: WinInfo[];
-  /** 下一局轮空座位：单赢=赢家，多响=放炮者，流局=-1（轮空者不变） */
+  /** 下一局轮空座位：单赢=赢家，多响=本局三人继续（轮空者不变），流局=-1 */
   nextSittingOut: number;
   log: string[];
 }
@@ -496,8 +496,8 @@ class KawuxingEngine implements GameEngine {
     }
     st.lastWins = wins;
     st.lastWin = wins[0] ?? null;
-    // 多响时赢家不止一位、轮空只有一个名额：放炮者下一局轮空
-    st.nextSittingOut = seats.length > 1 && from !== null ? from : (seats[0] ?? -1);
+    // 多响时赢家不止一位：本局三人继续下一局，轮空者不变（Chao 2026-12-30 定）
+    st.nextSittingOut = seats.length > 1 ? this.sittingOut() : (seats[0] ?? -1);
     st.phase = "over";
     st.turn = -1;
     st.pending = null;

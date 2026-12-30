@@ -310,7 +310,7 @@ function bugangSetup() {
 }
 
 
-// 11) 一炮多响：两家同胡一张牌，放炮者逐家赔付且下一局轮空
+// 11) 一炮多响：两家同胡一张牌，放炮者逐家赔付，本局三人继续下一局
 {
   const e = kawuxingFactory.create({
     names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: 0,
@@ -330,8 +330,8 @@ function bugangSetup() {
       st.phase === "over" && st.lastWins.length === 2 &&
       st.points[0] > 0 && st.points[2] > 0 &&
       st.points[1] === -(st.points[0] + st.points[2]) && st.points[3] === 0 &&
-      st.nextSittingOut === 1) {
-    console.log("✓ 一炮多响两家同胡、放炮者逐家赔付并轮空");
+      st.nextSittingOut === 3) {
+    console.log("✓ 一炮多响两家同胡、放炮者逐家赔付、本局三人继续");
   } else {
     console.error(`✗ 一炮多响错误 rD=${JSON.stringify(rD)} r0=${JSON.stringify(r0)} r2=${JSON.stringify(r2)} phase=${st.phase} lastWins=${JSON.stringify(st.lastWins)} points=${JSON.stringify(st.points)} nextSittingOut=${st.nextSittingOut}`);
     process.exit(1);
