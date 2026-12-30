@@ -106,7 +106,7 @@ function tileFaceSvg(t) {
   } else if (n === 1) {
     body = `<text x="30" y="60" text-anchor="middle" font-size="42" font-weight="700" fill="${INK.red}" font-family="'Noto Serif SC','Songti SC',serif">中</text>`;
   } else if (n === 2) {
-    body = `<text x="30" y="60" text-anchor="middle" font-size="42" font-weight="700" fill="${INK.green}" font-family="'Noto Serif SC','Songti SC',serif">发</text>`;
+    body = `<text x="30" y="60" text-anchor="middle" font-size="42" font-weight="700" fill="${INK.green}" font-family="'Noto Serif TC','Noto Serif SC','Songti TC',serif">發</text>`;
   } else {
     body = `<rect x="13" y="12" width="34" height="60" rx="4" fill="none" stroke="${INK.blue}" stroke-width="3.5"/>` +
       `<rect x="19" y="18" width="22" height="48" rx="3" fill="none" stroke="${INK.blue}" stroke-width="1.6"/>`;
