@@ -33,6 +33,10 @@ export class RoomDO {
   /** 真人托管座位（服务端自动摸打/过碰/自动胡，手动操作自动取消） */
   autoSeats: boolean[] = pad(null, false);
   aiDueAt = 0;
+  /** 房主座位（创建房间者）；-1 = 尚无房主。AI 永不为房主 */
+  hostSeat = -1;
+  /** 房主昵称：座位被新人占用时凭此区分，新入座者不继承房主 */
+  hostName: string | null = null;
   engine: GameEngine | null = null;
   /** 对局记录（供后续强化学习训练）：每步一条，含行动前全状态快照 */
   records: any[] = [];
@@ -65,6 +69,13 @@ export class RoomDO {
       this.seatTokens = pad(meta.seatTokens, null);
       this.aiSeats = pad(meta.aiSeats, false).map(Boolean);
       this.autoSeats = pad(meta.autoSeats, false).map(Boolean);
+      this.hostSeat = Number.isInteger(meta.hostSeat) ? meta.hostSeat : -1;
+      this.hostName = typeof meta.hostName === "string" ? meta.hostName : null;
+      // 旧房间迁移：无房主记录时取首位真人座位为房主（创建者通常坐首位）
+      if (this.hostSeat < 0) {
+        const first = this.seats.findIndex((n, i) => n !== null && !this.aiSeats[i]);
+        if (first >= 0) { this.hostSeat = first; this.hostName = this.seats[first]; }
+      }
       this.round = meta.round ?? 0;
       this.points = pad(meta.points, 0);
     }
@@ -106,6 +117,8 @@ export class RoomDO {
         seatTokens: this.seatTokens,
         aiSeats: this.aiSeats,
         autoSeats: this.autoSeats,
+        hostSeat: this.hostSeat,
+        hostName: this.hostName,
         round: this.round,
         points: this.points,
       },
@@ -273,6 +286,16 @@ export class RoomDO {
       this.seatTokens[seat] = null;
       this.aiSeats[seat] = false;
       this.autoSeats[seat] = false;
+      // 无真人在座（全空或仅剩 AI）则房间重置：清 AI、重置房主，新房间首位真人即房主
+      if (this.seats.every((n, i) => n === null || this.aiSeats[i])) {
+        for (let i = 0; i < SEAT_COUNT; i++) {
+          if (this.aiSeats[i]) {
+            this.seats[i] = null; this.seatTokens[i] = null;
+            this.aiSeats[i] = false; this.autoSeats[i] = false;
+          }
+        }
+        this.hostSeat = -1; this.hostName = null;
+      }
       await this.persist();
       this.broadcast();
     }
@@ -340,6 +363,8 @@ export class RoomDO {
       }
     }
     if (this.seats[seat] !== name) this.autoSeats[seat] = false; // 新入座者不继承托管
+    // 首位真人入座即房主（创建房间者）；已有房主时新人（含占房主旧座）不继承
+    if (this.hostSeat < 0) { this.hostSeat = seat; this.hostName = name; }
     this.seats[seat] = name;
     this.aiSeats[seat] = false;
     this.seatTokens[seat] = crypto.randomUUID();
@@ -361,6 +386,17 @@ export class RoomDO {
    * - 只有三人：全员上场，无人轮空
    * - 庄家按座位顺序轮换到下一位上场玩家
    */
+  /** seat 是否房主本人（座位+昵称双认，新占座者不算） */
+  isHost(seat: number): boolean {
+    return seat >= 0 && seat === this.hostSeat && !this.aiSeats[seat] &&
+      this.seats[seat] !== null && this.seats[seat] === this.hostName;
+  }
+
+  /** 房主是否在线（在座且有活连接） */
+  hostOnline(): boolean {
+    return this.isHost(this.hostSeat) && this.hasLive(this.hostSeat);
+  }
+
   startInfo() {
     const occupied = this.seats
       .map((n, i) => (n !== null ? i : -1))
@@ -411,13 +447,14 @@ export class RoomDO {
       this.sendErr(ws, `人还没齐（${info.occupied.length}/3）`);
       return;
     }
-    if (!info.activeNext.includes(seat)) {
-      this.sendErr(ws, "你本局轮空，等庄家开局后观战，下一局上场");
+    // 房主开局（庄家只决定先手/轮空）；房主离线/离座时其他真人可代开，避免卡死。
+    // 房主本局轮空也可开局。
+    if (!this.isHost(seat) && this.hostOnline()) {
+      this.sendErr(ws, `只有房主（${this.hostName || "房主"}）才能开局`);
       return;
     }
-    // 庄家在线时只有庄家能开局；庄家断线时上场玩家可代开，避免卡死
-    if (seat !== info.dealer && info.dealerOnline) {
-      this.sendErr(ws, `只有庄家（${this.seats[info.dealer] || `座位${info.dealer + 1}`}）才能开局`);
+    if (this.aiSeats[seat]) {
+      this.sendErr(ws, "AI 不能开局");
       return;
     }
     this.autoSeats[seat] = false; // 手动开局成功才取消托管（被拒不误清）
@@ -437,17 +474,19 @@ export class RoomDO {
   }
 
   // ---------- 简单 AI（拿什么打什么，胡牌自动判定） ----------
-  // 加入/移除 AI 限庄家操作；庄家本身是 AI 时庄家无法操作，任一真人可代管，避免卡死
+  // 加入/移除 AI 限房主操作；房主离线时任一真人可代管（与代开一致），避免卡死
 
   async manageAi(ws: WebSocket, seat: number, add: boolean) {
     if (this.engine && !this.engine.finished()) {
       this.sendErr(ws, "牌局进行中不能调整 AI，下一局开始前再改");
       return;
     }
-    const info = this.startInfo();
-    const dealerIsAi = info.dealer >= 0 && this.aiSeats[info.dealer];
-    if (seat !== info.dealer && !dealerIsAi) {
-      this.sendErr(ws, `只有庄家（${this.seats[info.dealer] || "庄家"}）才能加入/移除 AI`);
+    if (this.aiSeats[seat]) {
+      this.sendErr(ws, "AI 不能管理 AI");
+      return;
+    }
+    if (!this.isHost(seat) && this.hostOnline()) {
+      this.sendErr(ws, `只有房主（${this.hostName || "房主"}）才能加入/移除 AI`);
       return;
     }
     if (add) {
@@ -605,16 +644,22 @@ export class RoomDO {
 
   // ---------- 广播 ----------
 
-  sendStateTo(ws: WebSocket) {
-    const seat = this.attOf(ws).seat;
-    if (seat < 0) return;
+  roomInfoFor(seat: number) {
     const info = this.startInfo();
-    const room = {
+    return {
       seats: this.seats, aiSeats: this.aiSeats, autoSeats: this.autoSeats, points: this.points,
       nextDealer: info.dealer, nextSittingOut: info.sittingOut,
       activeNext: info.activeNext, dealerOnline: info.dealerOnline,
       canStart: info.canStart,
+      hostSeat: this.hostSeat, hostName: this.hostName,
+      hostOnline: this.hostOnline(), youAreHost: this.isHost(seat),
     };
+  }
+
+  sendStateTo(ws: WebSocket) {
+    const seat = this.attOf(ws).seat;
+    if (seat < 0) return;
+    const room = this.roomInfoFor(seat);
     try {
       ws.send(JSON.stringify(this.engine
         ? { t: "state", s: this.engine.view(seat), room }
@@ -624,21 +669,10 @@ export class RoomDO {
   }
 
   broadcast() {
-    const info = this.startInfo();
-    const room = {
-      seats: this.seats,
-      aiSeats: this.aiSeats,
-      autoSeats: this.autoSeats,
-      points: this.points,
-      nextDealer: info.dealer,
-      nextSittingOut: info.sittingOut,
-      activeNext: info.activeNext,
-      dealerOnline: info.dealerOnline,
-      canStart: info.canStart,
-    };
     for (const ws of this.state.getWebSockets()) {
       const seat = this.attOf(ws).seat;
       if (seat < 0) continue; // 未入座连接不收牌局状态
+      const room = this.roomInfoFor(seat);
       try {
         if (this.engine) {
           ws.send(

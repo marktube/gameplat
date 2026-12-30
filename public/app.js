@@ -233,20 +233,26 @@ setInterval(() => {
   });
 }, 1000);
 
-// ---------- 开局权限（与服务端 startInfo 对齐） ----------
+// ---------- 开局权限：房主开局（庄家只决定先手/轮空），房主离线可代开 ----------
 
 function canIStart() {
   const r = roomInfo;
   if (!r || !r.canStart || mySeat < 0) return false;
-  if (!r.activeNext.includes(mySeat)) return false;
-  return mySeat === r.nextDealer || !r.dealerOnline;
+  if (r.aiSeats && r.aiSeats[mySeat]) return false;
+  return !!r.youAreHost || !r.hostOnline;
 }
 
-// 加入/移除 AI 限庄家操作（庄家是 AI 时任一真人可代管，与服务端一致）
+// 加入/移除 AI 限房主操作（房主离线时任一真人可代管，与服务端一致）
 function canManageAi() {
   const r = roomInfo;
   if (!r || mySeat < 0) return false;
-  return mySeat === r.nextDealer || !!(r.aiSeats && r.aiSeats[r.nextDealer]);
+  if (r.aiSeats && r.aiSeats[mySeat]) return false;
+  return !!r.youAreHost || !r.hostOnline;
+}
+
+function hostLabel() {
+  const r = roomInfo || {};
+  return r.hostName || (r.hostSeat >= 0 ? seatName(r.seats, r.hostSeat) : "房主");
 }
 
 function renderAiBtns() {
@@ -258,7 +264,7 @@ function renderAiBtns() {
   const aiCount = (r.aiSeats || []).filter(Boolean).length;
   const empty = seats.filter((n) => !n).length;
   if (!canManageAi()) {
-    if (aiCount > 0) el.innerHTML = `<span class="dim">🤖 AI 陪玩 ${aiCount} 位（拿什么打什么，能胡自动胡）</span>`;
+    if (aiCount > 0) el.innerHTML = `<span class="dim">🤖 AI 陪玩 ${aiCount} 位（拿什么打什么，能和自动和）</span>`;
     return;
   }
   if (empty > 0) {
@@ -275,14 +281,14 @@ function renderAiBtns() {
   }
   const tip = document.createElement("span");
   tip.className = "dim";
-  tip.textContent = "AI：拿什么打什么，能胡自动胡（庄家操作）";
+  tip.textContent = "AI：拿什么打什么，能和自动和（房主操作）";
   el.appendChild(tip);
 }
 
-// 庄家本人开局 vs 非庄家代开（庄家 AI/离线）
+// 房主本人开局 vs 房主离线时代开
 function startBtnText(base) {
   const r = roomInfo || {};
-  return mySeat === r.nextDealer ? `${base}（庄家）` : "代开牌局";
+  return r.youAreHost ? `${base}（房主）` : "代开牌局";
 }
 
 function seatName(seats, i) {
@@ -302,6 +308,7 @@ function renderLobby(m) {
   m.seats.forEach((n, i) => {
     const d = document.createElement("div");
     const badges = [];
+    if (i === r.hostSeat && n && n === r.hostName) badges.push("房主");
     if (i === r.nextDealer) badges.push("庄");
     if (i === r.nextSittingOut) badges.push("轮空");
     if (i === mySeat) badges.push("我");
@@ -322,20 +329,17 @@ function renderLobby(m) {
   const hint = $("#lobbyHint");
   if (count < 3) {
     btn.classList.add("hidden");
-    hint.textContent = `等待玩家加入（${count}/4，四人房间，三人即可开局）…`;
+    hint.textContent = `房主：${hostLabel()}；等待玩家加入（${count}/4，四人房间，三人即可开局）…`;
   } else if (canIStart()) {
     btn.classList.remove("hidden");
     btn.textContent = startBtnText("开始牌局");
-    hint.textContent = `下一局庄家：${seatName(m.seats, r.nextDealer)}` +
-      (mySeat !== r.nextDealer ? "（庄家未在线，你可代开）" : "") + "；" +
+    hint.textContent = `房主：${hostLabel()}${r.youAreHost ? "（你）" : r.hostOnline ? "" : "（未在线，你可代开）"}；下一局庄家：${seatName(m.seats, r.nextDealer)}；` +
       (count === 4
         ? `四人齐，三人上场，${seatName(m.seats, r.nextSittingOut)} 本局轮空`
         : "三人齐，可开局；再来一位则四人轮空");
   } else {
     btn.classList.add("hidden");
-    hint.textContent = mySeat === r.nextSittingOut
-      ? `本局你轮空，下一局庄家 ${seatName(m.seats, r.nextDealer)}，等他开局后观战`
-      : `下一局庄家：${seatName(m.seats, r.nextDealer)}，等待他开局…`;
+    hint.textContent = `房主：${hostLabel()}，等待房主开局…（下一局庄家：${seatName(m.seats, r.nextDealer)}${mySeat === r.nextSittingOut ? "，你本局轮空" : ""}）`;
   }
 }
 
@@ -378,9 +382,10 @@ function seatCard(v, seat, posName) {
       `<div class="seatmeta"><b>空位</b><span>轮空位</span></div></div>`;
   }
   const badges = [];
+  if (roomInfo && seat === roomInfo.hostSeat && p.name === roomInfo.hostName) badges.push("房主");
   if (seat === v.dealer) badges.push("庄");
   if (p.liang) badges.push("明");
-  if (roomInfo && roomInfo.autoSeats && roomInfo.autoSeats[seat]) badges.push("托管中");
+  if (roomInfo && roomInfo.autoSeats && roomInfo.autoSeats[seat]) badges.push("托管");
   if (p.sittingOut) badges.push("轮空");
   if (seat === mySeat) badges.push("我");
   const turn = v.phase === "playing" && seat === v.turn;
@@ -535,9 +540,9 @@ function renderActions() {
     ov.classList.add("hidden");
     if (view && view.lastWin) {
       const wins = view.lastWins && view.lastWins.length ? view.lastWins : [view.lastWin];
-      const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
+      const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠和" : "点炮和";
       const names = wins.map((x) =>
-        `${escapeHtml(view.players[x.seat]?.name || "")}（${escapeHtml(x.fans.join("、"))}）`).join("、");
+        `${escapeHtml(view.players[x.seat]?.name || "")}（${escapeHtml(x.fans.join("、").replace(/胡/g, "和"))}）`).join("、");
       const sitter = r.nextSittingOut >= 0
         ? `，${escapeHtml(seatName(seats, r.nextSittingOut))} 下一局轮空` : "";
       a.innerHTML = `<span class="result">${wins.length > 1 ? "一炮多响！" : ""}${names} ${byText} ` +
@@ -554,13 +559,10 @@ function renderActions() {
         a.appendChild(b);
         const tip = document.createElement("span");
         tip.className = "dim";
-        tip.textContent = `下一局庄家：${seatName(seats, r.nextDealer)}` +
-          (mySeat !== r.nextDealer ? "（庄家未在线，你可代开）" : "");
+        tip.textContent = `房主：${hostLabel()}${r.youAreHost ? "（你）" : "（未在线，你可代开）"}；下一局庄家：${seatName(seats, r.nextDealer)}`;
         a.appendChild(tip);
-      } else if (mySeat === r.nextSittingOut) {
-        a.innerHTML += `<span class="dim">下一局你轮空，庄家 ${escapeHtml(seatName(seats, r.nextDealer))}，等他开局</span>`;
       } else {
-        a.innerHTML += `<span class="dim">下一局庄家：${escapeHtml(seatName(seats, r.nextDealer))}，等待他开局…</span>`;
+        a.innerHTML += `<span class="dim">房主：${escapeHtml(hostLabel())}，等待房主开局…（下一局庄家：${escapeHtml(seatName(seats, r.nextDealer))}${mySeat === r.nextSittingOut ? "，你下一局轮空" : ""}）</span>`;
       }
     }
     return;
@@ -592,7 +594,7 @@ function renderActions() {
       b.onclick = () => send({ t: "act", type: "claim", choice });
       cb.appendChild(b);
     };
-    if (view.pending.myOptions.includes("hu")) addBig("胡！", "hu", "hu");
+    if (view.pending.myOptions.includes("hu")) addBig("和！", "hu", "hu");
     if (view.pending.myOptions.includes("gang")) addBig("杠", "gang", "gang");
     if (view.pending.myOptions.includes("peng")) addBig("碰", "peng", "peng");
     addBig("过", null, "ghost");
@@ -604,7 +606,7 @@ function renderActions() {
   if (view.turn === mySeat) {
     const so0 = view.selfOptions;
     a.innerHTML = `<span class="dim">${liangMode
-      ? "明牌：点选一张高亮的牌打出并亮倒（公开手牌，胡牌 ×2）"
+      ? "明牌：点选一张高亮的牌打出并亮倒（公开手牌，和牌 ×2）"
       : so0 && so0.liang
         ? "已明牌，只能打刚摸的牌"
         : "轮到你，点选一张牌再点一次打出"} ${cdSpan(view.turnDeadline)}</span>` +
@@ -621,7 +623,7 @@ function renderActions() {
       if (so.canHu) {
         const b = document.createElement("button");
         b.className = "primary";
-        b.textContent = "自摸胡！";
+        b.textContent = "自摸和！";
         b.onclick = () => send({ t: "act", type: "hu" });
         a.appendChild(b);
       }
@@ -699,7 +701,7 @@ function voiceForLog(line) {
   if (/明牌（亮倒）/.test(msg)) return "liang";
   if (/🎉/.test(msg)) {
     if (/自摸/.test(msg)) return "zimo";
-    if (/点炮胡/.test(msg)) return "dianpao";
+    if (/点炮[胡和]/.test(msg)) return "dianpao";
     return "hu";
   }
   if (/ 碰 /.test(msg)) return "peng";

@@ -104,9 +104,13 @@ assert(wsDup.last("err")?.fatal === true, "同名在线加入被拒");
 await join(room, ws[0], "甲");
 assert(room.seats.filter(Boolean).length === 4, "同一连接重复 join 不重复占座");
 
-// 非庄家不能开局；庄家开局后四号位轮空
+// 房主开局：首位入座甲为房主，非房主乙开局被拒；房主开局后四号位轮空
+assert(room.hostSeat === 0 && room.hostName === "甲", "首位入座者为房主");
+assert(ws[0].last("lobby")?.room?.youAreHost === true &&
+  ws[1].last("lobby")?.room?.youAreHost === false &&
+  ws[1].last("lobby")?.room?.hostName === "甲", "房主身份广播（youAreHost/hostName）");
 await send(room, ws[1], { t: "start" });
-assert(!!ws[1].last("err"), "非庄家开局被拒");
+assert((ws[1].last("err")?.msg || "").includes("房主"), "非房主开局被拒");
 await send(room, ws[0], { t: "start" });
 const st0 = ws[3].last("state")?.s;
 assert(st0 && st0.sittingOut === 3 && JSON.stringify(st0.active) === "[0,1,2]",
@@ -124,8 +128,10 @@ assert(info.sittingOut === 0 && info.dealer === 1 &&
   JSON.stringify(info.activeNext) === "[1,2,3]",
   "赢者轮空、庄家轮换、轮空者上场", info);
 await send(room, ws[1], { t: "start" });
+assert((ws[1].last("err")?.msg || "").includes("房主"), "第二局庄家乙非房主仍不能开局");
+await send(room, ws[0], { t: "start" }); // 房主甲本局轮空也可开局
 const st1 = ws[0].last("state")?.s;
-assert(st1 && st1.sittingOut === 0 && st1.dealer === 1, "第二局甲轮空乙坐庄", st1 && {
+assert(st1 && st1.sittingOut === 0 && st1.dealer === 1, "房主轮空开局：第二局甲轮空乙坐庄", st1 && {
   sittingOut: st1.sittingOut, dealer: st1.dealer,
 });
 
@@ -168,20 +174,20 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   (r3.state as any).acceptWebSocket(h); (r3.state as any).acceptWebSocket(h2);
   await join(r3, h, "主人");
   await join(r3, h2, "客人");
-  // 非庄家（客人）加 AI 被拒
+  // 非房主（客人）加 AI 被拒
   await send(r3, h2, { t: "addai" });
-  assert((h2.last("err")?.msg || "").includes("庄家"), "非庄家加 AI 被拒");
+  assert((h2.last("err")?.msg || "").includes("房主"), "非房主加 AI 被拒");
   assert(r3.aiSeats.every((x) => !x), "被拒后无 AI 入座");
   // 庄家加两个 AI 凑满四人
   await send(r3, h, { t: "addai" });
   await send(r3, h, { t: "addai" });
   assert(r3.aiSeats.filter(Boolean).length === 2 && r3.seats.every(Boolean),
-    "庄家加入 AI 凑满四人", r3.seats);
+    "房主加入 AI 凑满四人", r3.seats);
   await send(r3, h, { t: "addai" });
   assert((h.last("err")?.msg || "").includes("已满"), "满员时加 AI 被拒");
   // 庄家移除一个 AI 再加回
   await send(r3, h, { t: "removeai" });
-  assert(r3.aiSeats.filter(Boolean).length === 1, "庄家移除 AI");
+  assert(r3.aiSeats.filter(Boolean).length === 1, "房主移除 AI");
   await send(r3, h, { t: "addai" });
   // 开局：首局四号位（AI）轮空，庄家主人先出
   await send(r3, h, { t: "start" });
@@ -257,6 +263,38 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   eng3.st.hands[0] = ["d1","d2","d3","d4","d6","d7","b1","b2","b3","b6","b7","b8","z1","z2"];
   await send(r3, h, { t: "act", type: "discard", tile: "z2" });
   assert(r3.autoSeats[0] === false, "手动出牌自动取消托管");
+}
+
+// ---------- 房主离线代开/代管；新占座者不继承房主 ----------
+{
+  const { room: r4 } = makeRoom();
+  const a = new FakeWS(); const b = new FakeWS(); const c = new FakeWS();
+  for (const w of [a, b, c]) (r4.state as any).acceptWebSocket(w);
+  await join(r4, a, "房主甲");
+  await join(r4, b, "乙");
+  await join(r4, c, "丙");
+  assert(r4.hostSeat === 0 && r4.isHost(0) && !r4.isHost(1), "房主身份 seat+name 双认");
+  // 房主大厅断线离座 → 新人占旧座不继承；乙可代管 AI、可代开
+  a.close();
+  await r4.webSocketClose(a as any);
+  assert(r4.seats[0] === null && r4.hostSeat === 0 && !r4.hostOnline(), "房主离座保留身份、离线状态");
+  const d = new FakeWS();
+  (r4.state as any).acceptWebSocket(d);
+  await join(r4, d, "新人");
+  assert(d.last("joined")?.seat === 0 && !r4.isHost(0) &&
+    d.last("lobby")?.room?.youAreHost === false, "新占房主旧座不继承房主");
+  await send(r4, b, { t: "addai" });
+  assert(r4.aiSeats.filter(Boolean).length === 1, "房主离线时真人可代管 AI");
+  await send(r4, b, { t: "start" });
+  assert(!!b.last("state")?.s, "房主离线时真人可代开");
+  // 房主凭同名同座回来恢复身份（局末新人离座后）
+  (r4.engine as any).st.phase = "over";
+  d.close();
+  await r4.webSocketClose(d as any);
+  const a2 = new FakeWS();
+  (r4.state as any).acceptWebSocket(a2);
+  await join(r4, a2, "房主甲");
+  assert(a2.last("joined")?.seat === 0 && r4.isHost(0), "房主同名同座回来恢复房主身份");
 }
 
 console.log("\n房间管理测试全部通过");

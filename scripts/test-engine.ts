@@ -514,4 +514,80 @@ function bugangSetup() {
   }
 }
 
+// 17) 牌数不变量：碰/明杠 claim 的弃牌离开牌河；随机多局全桌每种牌 ≤4 且总数 84
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  st.hands[0] = ["b5", "d2", "d4", "d6", "d8", "b3", "b9", "z2", "d7", "b4", "b6", "b8", "d9", "z3"];
+  st.hands[1] = ["b5", "b5", "d1", "d2", "d3", "b1", "b2", "b3", "b7", "b8", "b9", "z1", "z2"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.melds = []; st.turn = 0; st.drew = true; st.pending = null;
+  e.action(0, { type: "discard", tile: "b5" });
+  const r = e.action(1, { type: "claim", choice: "peng" });
+  const b5Total = [...st.hands.flat(), ...st.melds.flatMap((m: any) => m.tiles),
+    ...st.discards.flat()].filter((t: string) => t === "b5").length;
+  if (r.ok && st.discards[0].filter((t: string) => t === "b5").length === 0 &&
+      st.melds[0]?.tiles.length === 3 && b5Total === 3) {
+    console.log("✓ 碰 claim 后弃牌离开牌河（不重复计牌）");
+  } else {
+    console.error(`✗ 碰后牌河重复 r=${JSON.stringify(r)} discards=${JSON.stringify(st.discards)} melds=${JSON.stringify(st.melds)}`);
+    process.exit(1);
+  }
+}
+{
+  let ok = true; let detail = "";
+  for (let game = 0; game < 30 && ok; game++) {
+    const e = kawuxingFactory.create({
+      names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: game,
+      active: [0, 1, 2], dealer: game % 3,
+    });
+    const st: any = (e as any).st;
+    const check = (when: string) => {
+      const all = [...st.hands.flat(), ...st.melds.flatMap((m: any) => m.tiles),
+        ...st.discards.flat(), ...st.wall];
+      const counts: Record<string, number> = {};
+      for (const t of all) counts[t] = (counts[t] ?? 0) + 1;
+      const over = Object.entries(counts).filter(([, n]) => n > 4);
+      if (all.length !== 84 || over.length) {
+        ok = false; detail = `game=${game} ${when} total=${all.length} over=${JSON.stringify(over)}`;
+      }
+    };
+    check("deal");
+    for (let step = 0; step < 400 && ok && st.phase === "playing"; step++) {
+      if (st.pending) {
+        for (const seat of [...st.pending.awaiting]) {
+          if (seat in st.pending.claimed) continue;
+          const opts: string[] = (e.view(seat) as any).pending?.myOptions ?? [];
+          // 随机响应：优先胡，其次随机碰/杠/过，覆盖 claim 路径
+          const choice = opts.includes("hu") ? "hu"
+            : opts.length && Math.random() < 0.6 ? opts[Math.floor(Math.random() * opts.length)] : null;
+          e.action(seat, { type: "claim", choice: choice as any });
+          check("claim");
+        }
+        continue;
+      }
+      const seat = st.turn;
+      if (seat < 0) break;
+      const v: any = e.view(seat);
+      if (v.selfOptions?.canHu) { e.action(seat, { type: "hu" }); check("hu"); break; }
+      const gang = [...(v.selfOptions?.angang ?? []), ...(v.selfOptions?.bugang ?? [])];
+      if (gang.length && Math.random() < 0.7) {
+        const t = gang[0];
+        e.action(seat, { type: (v.selfOptions.angang ?? []).includes(t) ? "angang" : "bugang", tile: t });
+        check("gang");
+        continue;
+      }
+      const tile = v.drawnTile || v.hand[Math.floor(Math.random() * v.hand.length)];
+      if (!tile) break;
+      e.action(seat, { type: "discard", tile });
+      check("discard");
+    }
+    check("end");
+  }
+  if (ok) console.log("✓ 牌数不变量：随机 30 局全桌每种牌 ≤4、总数恒 84");
+  else { console.error(`✗ 牌数不变量破坏 ${detail}`); process.exit(1); }
+}
+
 console.log("\n引擎冒烟测试全部通过");

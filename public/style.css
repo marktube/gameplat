@@ -533,3 +533,104 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
 @media (max-width: 640px) and (orientation: portrait) {
   .river { width: min(340px, 60%, calc(100dvw - 196px)); }
 }
+
+/* ===== 2026-12-30 21:35：平铺牌河放大 + 座位卡防遮挡/溢出 ===== */
+/* 座位卡完整在牌桌内：stage 裁剪、卡片限宽、文字省略不溢出 */
+#board .stage { overflow: hidden; }
+.seatcard { max-width: min(240px, 34%); box-sizing: border-box; overflow: hidden; }
+.seatmeta { overflow: hidden; }
+.seatmeta b, .seatmeta span { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.seatcard.pos-bottom { bottom: 8px; }
+.seatcard.pos-top { top: 8px; }
+
+/* 平铺视角：去掉一切透视旋转；牌河放长放大，左右竖列平铺、上下横排平铺 */
+.stage { perspective: none; }
+.river {
+  width: min(880px, 80%, calc((100dvh - 300px) * 1.45));
+  min-width: 340px;
+  aspect-ratio: 4 / 3;
+  margin-top: 34px;
+}
+.discardzone .tile.mini { width: 42px; height: 58px; }
+.discardzone.pos-bottom, .discardzone.pos-top {
+  left: 50%; transform: translateX(-50%);
+}
+.discardzone.pos-bottom { bottom: 0; }
+.discardzone.pos-top { top: 0; }
+.discardzone.pos-bottom .pile, .discardzone.pos-top .pile {
+  flex-direction: row; max-width: calc(8 * 44px);
+}
+.discardzone.pos-left, .discardzone.pos-right {
+  top: 50%; transform: translateY(-50%);
+}
+.discardzone.pos-left { left: 0; }
+.discardzone.pos-right { right: 0; }
+.discardzone.pos-left .pile, .discardzone.pos-right .pile {
+  flex-direction: column; flex-wrap: wrap;
+  max-width: none; max-height: calc(5 * 60px);
+  align-content: flex-start;
+}
+.meldcorner.pos-left, .meldcorner.pos-right { transform: none; }
+.backs.pos-left, .backs.pos-right { transform: translateY(-50%); }
+.backs.pos-top { transform: translateX(-50%); }
+.backs.pos-left { left: 15%; }
+.backs.pos-right { right: 15%; }
+.meldcorner .tile.mini { width: 36px; height: 50px; }
+
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .river {
+    width: min(520px, 72%, calc((100dvh - 170px) * 1.45));
+    min-width: 280px; margin-top: 14px;
+  }
+  .discardzone .tile.mini { width: 28px; height: 39px; }
+  .discardzone.pos-bottom .pile, .discardzone.pos-top .pile { max-width: calc(8 * 30px); }
+  .discardzone.pos-left .pile, .discardzone.pos-right .pile { max-height: calc(5 * 41px); }
+  .meldcorner .tile.mini { width: 25px; height: 35px; }
+  .seatcard { max-width: min(170px, 32%); }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(520px, 72%, calc((100dvw - 170px) * 1.45)); }
+}
+@media (min-width: 1024px) {
+  body.debug .river { width: min(720px, 84%, calc((100dvh - 300px) * 1.45)); }
+}
+
+/* 边界系统修：牌背不压牌河/座位卡，牌组+明牌区完整在牌桌内 */
+.river { width: min(820px, 68%, calc((100dvh - 300px) * 1.45)); }
+.backs.pos-left { left: 11.5%; }
+.backs.pos-right { right: 11.5%; }
+.meldcorner {
+  max-width: 42%; max-height: 46%; overflow: hidden; box-sizing: border-box;
+}
+.meldcorner.pos-bottom { right: 8px; bottom: 8px; }
+.meldcorner.pos-right { right: 8px; top: 8px; }
+.meldcorner.pos-top { left: 8px; top: 74px; }
+.meldcorner.pos-left { left: 8px; bottom: 74px; }
+.revealed { max-width: 100%; box-sizing: border-box; }
+@media (max-width: 1320px) {
+  .seatcard { max-width: min(190px, 30%); }
+  .backs.pos-left { left: 10%; }
+  .backs.pos-right { right: 10%; }
+}
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(500px, 64%, calc((100dvh - 170px) * 1.45)); }
+  .meldcorner.pos-top { top: 52px; }
+  .meldcorner.pos-left { bottom: 52px; }
+  .backs.pos-left { left: 12%; }
+  .backs.pos-right { right: 12%; }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(500px, 64%, calc((100dvw - 170px) * 1.45)); }
+}
+.river { width: min(820px, 64%, calc((100dvh - 300px) * 1.45)); }
+.backs.pos-left { left: 13%; }
+.backs.pos-right { right: 13%; }
+.seatcard.pos-bottom, .seatcard.pos-top { max-width: min(280px, 36%); }
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(500px, 62%, calc((100dvh - 170px) * 1.45)); }
+  .backs.pos-left { left: 13.5%; }
+  .backs.pos-right { right: 13.5%; }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(500px, 62%, calc((100dvw - 170px) * 1.45)); }
+}

@@ -248,7 +248,7 @@ class KawuxingEngine implements GameEngine {
       }
       return this.onClaim(seat, ch);
     }
-    if (st.pending) return { ok: false, error: "等待碰/杠/胡响应中" };
+    if (st.pending) return { ok: false, error: "等待碰/杠/和响应中" };
 
     if (act.type === "discard" || act.type === "liang") {
       if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
@@ -285,8 +285,8 @@ class KawuxingEngine implements GameEngine {
 
     if (act.type === "hu") {
       if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
-      if (!st.drew) return { ok: false, error: "摸牌后才能胡" };
-      if (!canHu(st.hands[seat], this.meldsOf(seat).length)) return { ok: false, error: "还没有胡" };
+      if (!st.drew) return { ok: false, error: "摸牌后才能和" };
+      if (!canHu(st.hands[seat], this.meldsOf(seat).length)) return { ok: false, error: "还没有和" };
       const hand = st.hands[seat];
       return this.win(seat, "zimo", null, hand[hand.length - 1]);
     }
@@ -443,9 +443,17 @@ class KawuxingEngine implements GameEngine {
 
   // ---------- 碰 / 杠 ----------
 
+  /** 被碰/明杠 claim 的弃牌从牌河移除：同一张牌不能既在牌组又在牌河（牌数不变量） */
+  takeDiscard(from: number, tile: Tile) {
+    const pile = this.st.discards[from];
+    const i = pile ? pile.lastIndexOf(tile) : -1;
+    if (i >= 0) pile.splice(i, 1);
+  }
+
   doPeng(seat: number, tile: Tile, from: number) {
     const st = this.st;
     if (countTile(st.hands[seat], tile) < 2) return; // 纵深：数量不足不扣牌
+    this.takeDiscard(from, tile);
     for (let i = 0; i < 2; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
     st.melds.push({ seat, type: "peng", kind: null, from, tiles: [tile, tile, tile] });
     st.turn = seat;
@@ -458,6 +466,7 @@ class KawuxingEngine implements GameEngine {
   doMingGang(seat: number, tile: Tile, from: number) {
     const st = this.st;
     if (countTile(st.hands[seat], tile) < 3) return; // 纵深：数量不足不扣牌
+    this.takeDiscard(from, tile);
     for (let i = 0; i < 3; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
     st.melds.push({ seat, type: "gang", kind: "ming", from, tiles: [tile, tile, tile, tile] });
     this.payGang(seat, KW_CONFIG.scoring.gang.ming, "明杠");
@@ -575,8 +584,8 @@ class KawuxingEngine implements GameEngine {
       }
       for (let s = 0; s < this.names.length; s++) st.points[s] += delta[s];
       wins.push({ seat, by, from, tile, fans, unit, delta });
-      const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠胡" : "点炮胡";
-      this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、")}）`);
+      const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠和" : "点炮和";
+      this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、").replace(/胡/g, "和")}）`);
     }
     st.lastWins = wins;
     st.lastWin = wins[0] ?? null;
