@@ -176,7 +176,7 @@ button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 26px; h
   .player b { font-size: 16px; }
   .player span { font-size: 13px; }
   .tile.mini { width: 38px; height: 52px; }
-  .hand .tile { width: 64px; height: 88px; margin: 4px; }
+  .hand .tile { width: 50px; height: 68px; margin: 2px; }
   .actions .dim { font-size: 16px; }
   .table { padding: 16px; min-height: 300px; }
 }
@@ -204,11 +204,11 @@ button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 26px; h
   #board .aibtns { grid-area: ai; }
   #board .table { grid-area: table; padding: 6px 8px; min-height: 0; }
   #board .actions { grid-area: actions; min-height: 32px; margin-top: 2px; }
-  #board .hand { grid-area: hand; margin: 4px 0; flex-wrap: nowrap; overflow-x: auto; }
+  #board .hand { grid-area: hand; margin: 4px 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }
   #board .log { grid-area: log; align-self: stretch; max-height: none; height: 100%; }
   .player { padding: 3px 8px; }
   .tile.mini { width: 26px; height: 36px; }
-  .hand .tile { width: 44px; height: 60px; margin: 2px; flex: none; }
+  .hand .tile { width: 30px; height: 42px; margin: 1px; flex: none; }
   .claimbox { padding: 12px 20px; }
   .claimbtns button { font-size: 17px; padding: 10px 20px; }
   #claimTitle .tile.mini { width: 36px; height: 50px; }
