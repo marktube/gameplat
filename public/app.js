@@ -692,7 +692,7 @@ function renderActions() {
 
 // ---------- 语音播报（Fish Audio 性感女声，/voice/*.mp3 同源） ----------
 
-const VOICE_FILES = ["peng", "gang", "hu", "zimo", "liang", "liuju", "start", "dianpao"];
+const VOICE_FILES = ["peng", "gang", "hu", "he", "zimo", "liang", "liuju", "start", "dianpao"];
 const voiceCache = {};
 let voiceOn = true;
 try { voiceOn = localStorage.getItem("gameplat:voice") !== "0"; } catch {}
@@ -701,6 +701,8 @@ let voiceCurrent = null;
 let voiceLastAt = 0;
 let voiceLastName = "";
 let prevLog = null; // null = 尚未收到首个状态（不回放历史日志）
+let prevPhase = null; // 上一状态 phase，和牌语音边沿触发用
+let lastWinKey = ""; // 已播过的和牌标识，防结算态重复广播/stale lastWins 误播
 
 function playVoice(name) {
   if (!voiceOn || !voiceUnlocked || !VOICE_FILES.includes(name)) return;
@@ -721,19 +723,54 @@ function voiceForLog(line) {
   if (/荒庄.*流局/.test(msg)) return "liuju";
   if (/局开始/.test(msg)) return "start";
   if (/明牌（亮倒）/.test(msg)) return "liang";
-  if (/🎉/.test(msg)) {
-    if (/自摸/.test(msg)) return "zimo";
-    if (/点炮[胡和]/.test(msg)) return "dianpao";
-    return "hu";
-  }
+  // 🎉 和牌行不在这里播：由 voiceOnState 按 lastWins 判断赢家（是我→和牌啦）
   if (/ 碰 /.test(msg)) return "peng";
   if (/^(明杠|暗杠|补杠)：/.test(msg)) return "gang"; // 只认结算行，补杠等待抢杠行不播，防双播
   return null;
 }
 
+// 和牌语音：赢家含我（含一炮多响）→「和牌啦」；别人自摸→「自摸」；别人点炮和→「点炮啦」
+function winsOf(v) {
+  return (v.lastWins && v.lastWins.length) ? v.lastWins : (v.lastWin ? [v.lastWin] : []);
+}
+function winKeyOf(v) {
+  const wins = winsOf(v);
+  if (!wins.length) return "";
+  const seats = wins.map((w) => w.seat).sort((a, b) => a - b).join(",");
+  return `${v.round}:${seats}:${wins[0].by || ""}`;
+}
+function voiceForWin(v) {
+  const wins = winsOf(v);
+  if (!wins.length) return null;
+  const seat = v.yourSeat ?? mySeat;
+  if (seat >= 0 && wins.some((w) => w.seat === seat)) return "he";
+  const by = wins[0].by;
+  if (by === "zimo") return "zimo";
+  if (by === "dianpao") return "dianpao";
+  return "hu"; // 别人抢杠和
+}
+
 function voiceOnState(v) {
   const log = (v && v.log) || [];
-  if (prevLog === null) { prevLog = log; return; }
+  if (prevLog === null) {
+    // 首个状态不回放：刷新/重连落在结算态也不误播旧局和牌
+    prevLog = log;
+    prevPhase = v ? v.phase : null;
+    lastWinKey = v ? winKeyOf(v) : "";
+    return;
+  }
+  // 和牌边沿触发：playing→over 且是新赢家才播，结算态重复广播不重播
+  const wKey = v ? winKeyOf(v) : "";
+  const isNewWin = v && v.phase === "over" && prevPhase === "playing" && wKey && wKey !== lastWinKey;
+  prevPhase = v ? v.phase : prevPhase;
+  if (v && v.phase === "playing") lastWinKey = "";
+  if (isNewWin) {
+    lastWinKey = wKey;
+    prevLog = log; // 消耗本批日志，避免 🎉 行再触发其它语音
+    const wName = voiceForWin(v);
+    if (wName) playVoice(wName);
+    return;
+  }
   // 找新日志行（log 上限 200 行会截断头部，用后缀对齐）
   let fresh = [];
   if (log.length >= prevLog.length && prevLog.every((l, i) => log[i] === l)) {

@@ -878,3 +878,136 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
        (max-height: 540px) and (orientation: landscape) {
   .river { grid-template-areas: "top top top" "left center right" "bottom bottom bottom"; }
 }
+
+/* ===== 2026-12-30 手机端优化（Chao iPhone 实测反馈）=====
+   竖屏保留并放大别家弃牌（多列平铺填满中部）、亮牌/牌组同步放大、底部牌组防裁；
+   手机横屏移除横屏布局，改竖屏布局限宽 430px 居中。 */
+
+/* 竖屏：弃牌放大、多列排布 */
+@media (max-width: 900px) and (orientation: portrait) {
+  .discardzone .tile.mini {
+    width: clamp(23px, calc(var(--app-h, 100svh) * 0.033), 30px);
+    height: auto; aspect-ratio: 5 / 7; margin: 1px; border-radius: 5px;
+  }
+  .discardzone.pos-left .pile, .discardzone.pos-right .pile {
+    flex-direction: row; flex-wrap: wrap; width: 100%; height: auto;
+    max-height: 100%; align-content: center; justify-content: center;
+  }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile { max-width: calc(8 * 32px); }
+  .centerpanel { width: 72px; height: 72px; }
+  /* 结算亮牌 / 牌组 / 明牌 / 牌背同步放大 */
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini {
+    width: 21px; height: 30px;
+  }
+  .meldcorner .tile.mini { width: 20px; height: 28px; }
+  .revealed .tile.mini { width: 18px; height: 25px; }
+  .backs .tile.mini, .backs.pos-left .tile.mini, .backs.pos-right .tile.mini {
+    width: 15px; height: 22px; margin: 0 -1px;
+  }
+  /* 底部自己牌组行完整可见：座位卡限宽，牌组在剩余宽度内靠右换行 */
+  .zone-bottom .seatcard { max-width: 44%; }
+  .zone-bottom .meldcorner {
+    flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: wrap; row-gap: 2px;
+  }
+}
+
+/* 手机横屏：移除横屏布局，竖屏布局限宽 430px 居中（桌面宽屏/高屏不受影响） */
+@media (max-width: 900px) and (max-height: 540px) and (orientation: landscape) {
+  #board:not(.hidden), body.debug #board:not(.hidden) {
+    width: min(430px, 100vw); max-width: 430px;
+    left: 50%; right: auto; transform: translateX(-50%);
+  }
+  body.debug #log {
+    width: min(430px, calc(100vw - 12px));
+    left: 50%; right: auto; transform: translateX(-50%);
+  }
+  .connstatus, #lobbyHint { display: none; }
+  #board .topbar { min-height: 26px; }
+  .autobtn, .voicebtn, .debugbtn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
+  .voicebtn, .debugbtn { font-size: 15px; }
+  #aiBtns button { padding: 3px 8px; font-size: 11px; }
+  /* 竖屏堆叠结构（同竖屏 grid 分区），按 390px 高压缩 */
+  #board .stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "top top" "left right" "river river" "bottom bottom";
+  }
+  .zone-left { align-items: flex-start; }
+  .zone-right { align-items: flex-end; }
+  .zone-left .meldcorner, .zone-left .backs, .zone-left .finalhand { justify-content: flex-start; }
+  .zone-right .meldcorner, .zone-right .backs, .zone-right .finalhand { justify-content: flex-end; }
+  .seatcard .avatar { width: 20px; height: 20px; font-size: 11px; }
+  .seatmeta b { font-size: 11px; }
+  .seatmeta span { display: none; }
+  .backs .tile.mini, .backs.pos-left .tile.mini, .backs.pos-right .tile.mini {
+    width: 10px; height: 14px; margin: 0 -2px;
+  }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini {
+    width: 14px; height: 20px;
+  }
+  .meldcorner .tile.mini { width: 14px; height: 19px; }
+  .revealed .tile.mini { width: 13px; height: 18px; }
+  .zone-bottom .seatcard { max-width: 44%; }
+  .zone-bottom .meldcorner {
+    flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: wrap; row-gap: 2px;
+  }
+  .discardzone .tile.mini {
+    width: clamp(17px, calc(var(--app-h, 100svh) * 0.05), 20px);
+    height: auto; aspect-ratio: 5 / 7; margin: 1px; border-radius: 4px;
+  }
+  .discardzone.pos-left .pile, .discardzone.pos-right .pile {
+    flex-direction: row; flex-wrap: wrap; width: 100%; height: auto;
+    max-height: 100%; align-content: center; justify-content: center;
+  }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile { max-width: calc(10 * 22px); }
+  .centerpanel { width: 52px; height: 52px; }
+  .cp-wall { font-size: 18px; } .cp-sub { display: none; }
+  #board .actions { min-height: 24px; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; }
+  #board .hand { flex-wrap: nowrap; }
+  .hand .tile { width: 27px; height: 38px; margin: 1px; }
+  .drawn-gap { width: 6px; }
+}
+/* 横屏两侧留白够宽时提示竖屏游玩 */
+@media (min-width: 560px) and (max-width: 900px) and (max-height: 540px) and (orientation: landscape) {
+  body:has(#board:not(.hidden))::after {
+    content: "建议竖屏游玩";
+    position: fixed; right: 14px; top: 50%; transform: translateY(-50%);
+    writing-mode: vertical-rl; letter-spacing: 5px;
+    color: #6f8a7f; font-size: 12px; pointer-events: none; z-index: 5;
+  }
+}
+
+/* 竖屏微调（覆盖上块同名规则）：底部牌组两行内、弃牌不被 river 挤压裁切 */
+@media (max-width: 900px) and (orientation: portrait) {
+  .discardzone .tile.mini { width: clamp(21px, calc(var(--app-h, 100svh) * 0.032), 30px); }
+  .zone-bottom .seatcard { max-width: 40%; }
+  .zone-bottom .meldcorner .tile.mini { width: 18px; height: 25px; }
+  #board .hand .tile { height: auto; aspect-ratio: 5 / 7; }
+}
+
+/* 横屏居中容器不吃刘海安全区左右 padding（430 居中已避开），手牌随容器宽缩放防裁；
+   矮横屏（Safari 工具栏展开）弃牌再收一档 */
+@media (max-width: 900px) and (max-height: 540px) and (orientation: landscape) {
+  #board:not(.hidden), body.debug #board:not(.hidden) {
+    padding-left: 6px; padding-right: 6px;
+  }
+  .discardzone .tile.mini {
+    width: clamp(15px, calc((var(--app-h, 100svh) - 320px) * 0.07 + 15px), 20px);
+  }
+  .hand .tile {
+    width: clamp(22px, calc((min(100vw, 430px) - 40px) / 14.5), 27px);
+    height: auto; aspect-ratio: 5 / 7;
+  }
+}
+
+/* 矮横屏（≤340，Safari 工具栏展开）结算防重叠：对局/结算隐藏 AI 管理行让出高度 */
+@media (max-width: 900px) and (max-height: 340px) and (orientation: landscape) {
+  #board:not(:has(.stage-lobby)) #aiBtns { display: none; }
+  .centerpanel { width: 46px; height: 46px; }
+  .cp-wall { font-size: 16px; }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini {
+    width: 13px; height: 18px;
+  }
+  .meldcorner .tile.mini { width: 13px; height: 17px; }
+  .seatcard .avatar { width: 18px; height: 18px; }
+}
