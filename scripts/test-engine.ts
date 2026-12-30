@@ -338,4 +338,30 @@ function bugangSetup() {
   }
 }
 
+
+// 12) 安全：伪造 claim 假胡/假杠被拒，重复响应被拒
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: 0,
+    active: [0, 1, 2], dealer: 1,
+  });
+  const st: any = (e as any).st;
+  // 甲对 d9 只有碰资格（两张 d9），不能胡也不能杠
+  st.hands[0] = ["d9", "d9", "d1", "d2", "d3", "b1", "b2", "b3", "b7", "b8", "z1", "z1", "z2"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.hands[1] = ["d9", "z3", "b4", "d2", "b6", "z1", "d1", "b1", "b7", "d4", "b9", "z2", "d6", "b3"];
+  st.turn = 1; st.drew = true; st.pending = null; st.melds = [];
+  const rD = e.action(1, { type: "discard", tile: "d9" });
+  const rFakeHu = e.action(0, { type: "claim", choice: "hu" });
+  const rFakeGang = e.action(0, { type: "claim", choice: "gang" });
+  const rPeng = e.action(0, { type: "claim", choice: "peng" });
+  if (rD.ok && !rFakeHu.ok && !rFakeGang.ok && rPeng.ok &&
+      st.phase === "playing" && st.turn === 0 && st.points.every((x: number) => x === 0)) {
+    console.log("✓ 伪造假胡/假杠被拒，正常碰不受影响");
+  } else {
+    console.error(`✗ 假胡校验错误 rD=${JSON.stringify(rD)} hu=${JSON.stringify(rFakeHu)} gang=${JSON.stringify(rFakeGang)} peng=${JSON.stringify(rPeng)} points=${JSON.stringify(st.points)}`);
+    process.exit(1);
+  }
+}
+
 console.log("\n引擎冒烟测试全部通过");

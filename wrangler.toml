@@ -1,6 +1,7 @@
 name = "gameplat"
 main = "src/index.ts"
 compatibility_date = "2025-10-01"
+workers_dev = false
 
 # 静态前端（public/），非 /api 路径直接走静态资源
 [assets]

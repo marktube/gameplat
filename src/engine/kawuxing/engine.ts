@@ -299,7 +299,8 @@ class KawuxingEngine implements GameEngine {
       claimed,
       deadline: Date.now() + KW_CONFIG.claimTimeoutMs,
     };
-    this.logEvent(`等待 ${awaiting.map((s) => this.nameOf(s)).join("、")} 响应 ${tileLabel(tile)}`);
+    // 日志不具名：点名会泄露谁对该牌能碰/杠/胡
+    this.logEvent(`等待响应 ${tileLabel(tile)}`);
     return { ok: true };
   }
 
@@ -321,6 +322,11 @@ class KawuxingEngine implements GameEngine {
     if (!st.pending) return { ok: false, error: "当前没有可响应的牌" };
     const p = st.pending;
     if (!p.awaiting.includes(seat)) return { ok: false, error: "你不在响应列表中" };
+    if (seat in p.claimed) return { ok: false, error: "已经响应过了" };
+    // 校验响应合法性：防伪造消息假胡/假杠改分
+    if (choice !== null && !this.claimOptions(seat, p.tile, p.kind).includes(choice)) {
+      return { ok: false, error: "你不能这样响应这张牌" };
+    }
     p.claimed[seat] = choice;
     const allResponded = p.awaiting.every((s) => s in p.claimed);
     if (!allResponded) return { ok: true };
@@ -362,6 +368,7 @@ class KawuxingEngine implements GameEngine {
 
   doPeng(seat: number, tile: Tile, from: number) {
     const st = this.st;
+    if (countTile(st.hands[seat], tile) < 2) return; // 纵深：数量不足不扣牌
     for (let i = 0; i < 2; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
     st.melds.push({ seat, type: "peng", kind: null, from, tiles: [tile, tile, tile] });
     st.turn = seat;
@@ -373,6 +380,7 @@ class KawuxingEngine implements GameEngine {
 
   doMingGang(seat: number, tile: Tile, from: number) {
     const st = this.st;
+    if (countTile(st.hands[seat], tile) < 3) return; // 纵深：数量不足不扣牌
     for (let i = 0; i < 3; i++) st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
     st.melds.push({ seat, type: "gang", kind: "ming", from, tiles: [tile, tile, tile, tile] });
     this.payGang(seat, KW_CONFIG.scoring.gang.ming, "明杠");

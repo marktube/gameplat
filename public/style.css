@@ -141,3 +141,5 @@ button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 26px; h
   .drawn-gap { width: 14px; }
   .tile.mini { width: 28px; height: 40px; }
 }
+
+.roominput { text-transform: uppercase; }

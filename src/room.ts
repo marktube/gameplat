@@ -32,6 +32,8 @@ export class RoomDO {
   aiSeats: boolean[] = pad(null, false);
   aiDueAt = 0;
   engine: GameEngine | null = null;
+  /** 对局记录（供后续强化学习训练）：每步一条，含行动前全状态快照 */
+  records: any[] = [];
   round = 0;
   points: number[] = pad(null, 0);
 
@@ -63,6 +65,8 @@ export class RoomDO {
       this.round = meta.round ?? 0;
       this.points = pad(meta.points, 0);
     }
+    const savedRecords: any = await this.state.storage.get("records");
+    if (Array.isArray(savedRecords)) this.records = savedRecords;
     const saved: any = await this.state.storage.get("engine");
     if (saved) {
       const f = GAMES[this.gameKey];
@@ -102,6 +106,7 @@ export class RoomDO {
         points: this.points,
       },
       ...(this.engine ? { engine: engineSave } : {}),
+      records: this.records,
     });
   }
 
@@ -118,9 +123,33 @@ export class RoomDO {
   // ---------- WebSocket 入口 ----------
 
   async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === "/api/records") {
+      // 导出对局记录 JSONL：须持座位令牌，且只给已结束的局（防局中偷看手牌）
+      await this.ensureLoaded();
+      const token = url.searchParams.get("token") ?? "";
+      if (!token || !this.seatTokens.includes(token)) {
+        return new Response("bad token", { status: 403 });
+      }
+      const finished = !this.engine || this.engine.finished();
+      const rows = this.records.filter(
+        (r) => finished || r.round < this.round
+      );
+      return new Response(rows.map((r) => JSON.stringify(r)).join("\n") + "\n", {
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="gameplat-records.jsonl"',
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     if ((req.headers.get("Upgrade") ?? "").toLowerCase() === "websocket") {
-      if (this.state.getWebSockets().length >= MAX_CONNECTIONS) {
-        return new Response("room connection limit", { status: 429 });
+      const sockets = this.state.getWebSockets();
+      if (sockets.length >= MAX_CONNECTIONS) {
+        // 满员时踢最旧的未入座连接，防止未入座连接占满槽位锁死房间
+        const unseated = sockets.find((w) => this.attOf(w).seat < 0);
+        if (!unseated) return new Response("room connection limit", { status: 429 });
+        try { unseated.close(4003, "connection limit"); } catch {}
       }
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
@@ -156,6 +185,17 @@ export class RoomDO {
         }
         if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.t !== "string") return;
         const seat = this.attOf(ws).seat;
+        // 单连接消息限流：10 秒内最多 60 条（正常打牌远低于此），超限断开
+        const att: any = (ws as any).deserializeAttachment?.() ?? { seat };
+        const nowMs = Date.now();
+        const times: number[] = Array.isArray(att.msgTimes)
+          ? att.msgTimes.filter((t: number) => nowMs - t < 10000) : [];
+        times.push(nowMs);
+        if (times.length > 60) {
+          try { ws.close(4003, "rate limit"); } catch {}
+          return;
+        }
+        (ws as any).serializeAttachment({ ...att, seat, msgTimes: times });
         if (msg.t === "ping") {
           ws.send(JSON.stringify({ t: "pong" }));
           return;
@@ -187,11 +227,13 @@ export class RoomDO {
             msg.choice === "hu" || msg.choice === "peng" || msg.choice === "gang"
               ? msg.choice
               : null;
+          const before = this.snapshot();
           const r = this.engine.action(seat, { type, tile, choice });
           if (!r.ok) {
             this.sendErr(ws, r.error ?? "动作无效");
             return;
           }
+          this.recordAction(seat, { type, tile: tile ?? null, choice }, before);
           await this.afterChange();
           return;
         }
@@ -243,7 +285,7 @@ export class RoomDO {
     const current = this.attOf(ws).seat;
     if (current >= 0 && this.seats[current] !== null) {
       this.sendJoined(ws, current);
-      this.broadcast();
+      this.sendStateTo(ws);
       return;
     }
 
@@ -253,8 +295,9 @@ export class RoomDO {
       const idx = this.seatTokens.indexOf(token);
       if (idx >= 0 && this.seats[idx] !== null) seat = idx;
     }
-    // 2) 同名重连（令牌丢失时）：座位无活连接才可接管；有人在线则拒绝串号
-    if (seat < 0) {
+    // 2) 同名重连（令牌丢失时）：仅大厅/一局结束时允许；牌局进行中只认令牌，
+    //    防攻击者凭公开昵称在目标断线时冒充接管看手牌
+    if (seat < 0 && (!this.engine || this.engine.finished())) {
       const idx = this.seats.findIndex((n, i) => n === name && !this.aiSeats[i]);
       if (idx >= 0) {
         if (this.hasLive(idx, ws)) {
@@ -347,7 +390,7 @@ export class RoomDO {
       return;
     }
     if (this.engine && !this.engine.finished()) {
-      this.broadcast(); // 已在牌局中，重发状态
+      this.sendStateTo(ws); // 已在牌局中，只给请求者重发状态
       return;
     }
     const info = this.startInfo();
@@ -372,6 +415,10 @@ export class RoomDO {
       active: info.activeNext,
       dealer: info.dealer,
     });
+    // 开局记录含完整牌墙顺序，可精确复现整局
+    const st: any = (this.engine.save() as any)?.st;
+    this.recordAction(seat, { type: "start", seats: [...this.seats],
+      aiSeats: [...this.aiSeats], wall: st?.wall ?? [] }, this.snapshot());
     await this.afterChange();
   }
 
@@ -437,6 +484,44 @@ export class RoomDO {
     return null;
   }
 
+  /** 行动前全状态快照（RL 训练用，含所有手牌；导出只给已结束的局） */
+  snapshot(): any {
+    const st: any = (this.engine?.save() as any)?.st;
+    if (!st) return null;
+    return {
+      phase: st.phase, dealer: st.dealer, active: st.active, turn: st.turn,
+      hands: st.hands, melds: st.melds, discards: st.discards,
+      wallCount: Array.isArray(st.wall) ? st.wall.length : 0,
+      points: st.points,
+      pending: st.pending
+        ? { tile: st.pending.tile, from: st.pending.from, kind: st.pending.kind,
+            awaiting: st.pending.awaiting, claimed: st.pending.claimed }
+        : null,
+    };
+  }
+
+  recordAction(seat: number, action: any, before: any) {
+    const st: any = (this.engine?.save() as any)?.st;
+    // 深拷贝：快照引用引擎内部数组，后续摸打会把记录改掉
+    action = structuredClone(action);
+    before = before ? structuredClone(before) : null;
+    this.records.push({
+      v: 1, ts: Date.now(), game: this.gameKey,
+      round: st?.round ?? this.round,
+      seat, name: seat >= 0 ? this.seats[seat] : null,
+      ai: seat >= 0 ? !!this.aiSeats[seat] : false,
+      action, before,
+      after: st ? structuredClone({ phase: st.phase, turn: st.turn, points: st.points,
+                    lastWins: st.lastWins ?? [], nextSittingOut: st.nextSittingOut ?? -1 }) : null,
+    });
+    // 上限约 4000 步（几十局），超限按整局丢弃最旧记录
+    while (this.records.length > 4000) {
+      const oldestRound = this.records[0].round;
+      const idx = this.records.findIndex((r) => r.round !== oldestRound);
+      this.records.splice(0, idx > 0 ? idx : this.records.length - 4000);
+    }
+  }
+
   async afterChange() {
     await this.persist();
     // AI 有待办动作时稍等片刻再动，给真人看清牌局的时间
@@ -464,8 +549,10 @@ export class RoomDO {
       if (!this.engine || this.engine.finished()) return;
       const ai = this.aiNextAction();
       if (ai && Date.now() >= this.aiDueAt) {
+        const before = this.snapshot();
         const r = this.engine.action(ai.seat, ai.act);
         if (r.ok) {
+          this.recordAction(ai.seat, ai.act, before);
           await this.afterChange();
         } else {
           // AI 动作意外失败：停掉 AI 重试，只留回合超时兜底，避免 800ms 死循环饿死 onTimeout
@@ -477,7 +564,9 @@ export class RoomDO {
         }
         return;
       }
+      const beforeTimeout = this.snapshot();
       if (this.engine.onTimeout()) {
+        this.recordAction(-1, { type: "timeout" }, beforeTimeout);
         await this.afterChange();
       } else {
         // 闹钟提前触发：按真实期限重设
@@ -487,6 +576,24 @@ export class RoomDO {
   }
 
   // ---------- 广播 ----------
+
+  sendStateTo(ws: WebSocket) {
+    const seat = this.attOf(ws).seat;
+    if (seat < 0) return;
+    const info = this.startInfo();
+    const room = {
+      seats: this.seats, aiSeats: this.aiSeats, points: this.points,
+      nextDealer: info.dealer, nextSittingOut: info.sittingOut,
+      activeNext: info.activeNext, dealerOnline: info.dealerOnline,
+      canStart: info.canStart,
+    };
+    try {
+      ws.send(JSON.stringify(this.engine
+        ? { t: "state", s: this.engine.view(seat), room }
+        : { t: "lobby", game: this.gameKey, seats: this.seats,
+            round: this.round, points: this.points, yourSeat: seat, room }));
+    } catch {}
+  }
 
   broadcast() {
     const info = this.startInfo();

@@ -130,7 +130,7 @@ function makeTile(t, cls) {
 
 function makeMini(t) {
   const cls = t === "back" ? "back" : SUIT_CLASS[t[0]] || "";
-  return `<span class="tile mini ${cls}" title="${tileText(t)}">${tileInner(t)}</span>`;
+  return `<span class="tile mini ${cls}" title="${escapeHtml(tileText(t))}">${tileInner(t)}</span>`;
 }
 
 function meldLabel(m) {
@@ -181,7 +181,7 @@ function connect(room, name) {
     }
     if (m.t === "joined") {
       mySeat = m.seat;
-      if (m.token) sessionStorage.setItem(`gameplat:${roomCode}:token`, m.token);
+      if (m.token && room === roomCode) sessionStorage.setItem(`gameplat:${room}:token`, m.token);
       return;
     }
     if (m.t === "lobby") { roomInfo = m.room || null; renderLobby(m); }
@@ -195,6 +195,7 @@ function connect(room, name) {
   ws.onclose = (ev) => {
     clearInterval(pingTimer);
     if (stopReconnect || ev.code === 4001 || ev.code === 4002) {
+      if (ev.code === 4001) sessionStorage.removeItem(`gameplat:${room}:token`);
       setStatus(ev.code === 4001 ? "座位已在其它设备接管" : "连接已关闭，刷新页面可重新加入");
       return;
     }
@@ -554,7 +555,8 @@ $("#createBtn").onclick = async () => {
     const r = await fetch("/api/newroom");
     if (!r.ok) throw new Error("newroom failed");
     const { code } = await r.json();
-    history.replaceState(null, "", "?room=" + code);
+    if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code || "")) throw new Error("bad code");
+    history.replaceState(null, "", "?room=" + encodeURIComponent(code));
     enterBoard(code);
     connect(code, name);
   } catch {
@@ -564,13 +566,13 @@ $("#createBtn").onclick = async () => {
 
 $("#joinBtn").onclick = () => {
   const code = ($("#room").value || "").toUpperCase().trim();
-  if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/.test(code)) {
-    alert("房间号是 4 位（不含 0/1/2/I/L/O）");
+  if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
+    alert("房间号是 6 位（旧房间 4 位也可，不含 0/1/2/I/L/O）");
     return;
   }
   const name = readName();
   if (!name) return;
-  history.replaceState(null, "", "?room=" + code);
+  history.replaceState(null, "", "?room=" + encodeURIComponent(code));
   enterBoard(code);
   connect(code, name);
 };

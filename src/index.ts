@@ -11,10 +11,11 @@ interface Env {
 const CODE_ALPHABET = "3456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 function newCode(): string {
-  const bytes = new Uint8Array(4);
+  // 6 位房间码（约 7.3 亿空间），防枚举抢座；旧 4 位房间仍可加入
+  const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
   let c = "";
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     c += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
   }
   return c;
@@ -34,7 +35,19 @@ export default {
       });
     }
 
+    if (url.pathname === "/api/records") {
+      const code = (url.searchParams.get("room") ?? "").toUpperCase().trim();
+      if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
+        return new Response("bad room code", { status: 400 });
+      }
+      const id = env.ROOM.idFromName(`room:${code}`);
+      return env.ROOM.get(id).fetch(req);
+    }
+
     if (url.pathname === "/api/ws") {
+      if ((req.headers.get("Upgrade") ?? "").toLowerCase() !== "websocket") {
+        return new Response("websocket only", { status: 426 });
+      }
       // 防跨站 WebSocket 劫持：浏览器连接的 Origin 必须与本站一致
       const origin = req.headers.get("Origin");
       if (origin) {
@@ -47,7 +60,7 @@ export default {
         }
       }
       const code = (url.searchParams.get("room") ?? "").toUpperCase().trim();
-      if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/.test(code)) {
+      if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
         return new Response("bad room code", { status: 400 });
       }
       const id = env.ROOM.idFromName(`room:${code}`);
