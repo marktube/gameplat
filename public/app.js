@@ -187,6 +187,7 @@ function connect(room, name) {
     }
     if (m.t === "lobby") { roomInfo = m.room || null; renderLobby(m); }
     if (m.t === "state") {
+      voiceOnState(m.s);
       view = m.s;
       roomInfo = m.room || null;
       mySeat = m.s.yourSeat ?? mySeat;
@@ -292,6 +293,7 @@ function seatName(seats, i) {
 
 function renderLobby(m) {
   enterBoard(roomCode);
+  updateAutoBtn();
   $("#claimOverlay").classList.add("hidden");
   mySeat = m.yourSeat ?? mySeat;
   const r = roomInfo || {};
@@ -378,6 +380,7 @@ function seatCard(v, seat, posName) {
   const badges = [];
   if (seat === v.dealer) badges.push("庄");
   if (p.liang) badges.push("明");
+  if (roomInfo && roomInfo.autoSeats && roomInfo.autoSeats[seat]) badges.push("托管中");
   if (p.sittingOut) badges.push("轮空");
   if (seat === mySeat) badges.push("我");
   const turn = v.phase === "playing" && seat === v.turn;
@@ -451,6 +454,7 @@ function renderStage(v) {
 }
 
 function render() {
+  updateAutoBtn();
   const v = view;
   if (v.phase === "playing") { const ab = $("#aiBtns"); if (ab) ab.innerHTML = ""; }
   else renderAiBtns();
@@ -661,6 +665,110 @@ function renderActions() {
     a.appendChild(s);
   }
 }
+
+// ---------- 语音播报（Fish Audio 性感女声，/voice/*.mp3 同源） ----------
+
+const VOICE_FILES = ["peng", "gang", "hu", "zimo", "liang", "liuju", "start", "dianpao"];
+const voiceCache = {};
+let voiceOn = true;
+try { voiceOn = localStorage.getItem("gameplat:voice") !== "0"; } catch {}
+let voiceUnlocked = false;
+let voiceCurrent = null;
+let voiceLastAt = 0;
+let voiceLastName = "";
+let prevLog = null; // null = 尚未收到首个状态（不回放历史日志）
+
+function playVoice(name) {
+  if (!voiceOn || !voiceUnlocked || !VOICE_FILES.includes(name)) return;
+  const now = Date.now();
+  if (name === voiceLastName && now - voiceLastAt < 1200) return; // 同事件多行日志去重
+  voiceLastName = name;
+  voiceLastAt = now;
+  if (voiceCurrent) { try { voiceCurrent.pause(); voiceCurrent.currentTime = 0; } catch {} }
+  const a = voiceCache[name] || (voiceCache[name] = new Audio(`/voice/${name}.mp3`));
+  a.volume = 0.85;
+  voiceCurrent = a;
+  a.currentTime = 0;
+  a.play().catch(() => {});
+}
+
+function voiceForLog(line) {
+  const msg = line.replace(/^\[[^\]]+\]\s*/, "");
+  if (/荒庄.*流局/.test(msg)) return "liuju";
+  if (/局开始/.test(msg)) return "start";
+  if (/明牌（亮倒）/.test(msg)) return "liang";
+  if (/🎉/.test(msg)) {
+    if (/自摸/.test(msg)) return "zimo";
+    if (/点炮胡/.test(msg)) return "dianpao";
+    return "hu";
+  }
+  if (/ 碰 /.test(msg)) return "peng";
+  if (/^(明杠|暗杠|补杠)：/.test(msg)) return "gang"; // 只认结算行，补杠等待抢杠行不播，防双播
+  return null;
+}
+
+function voiceOnState(v) {
+  const log = (v && v.log) || [];
+  if (prevLog === null) { prevLog = log; return; }
+  // 找新日志行（log 上限 200 行会截断头部，用后缀对齐）
+  let fresh = [];
+  if (log.length >= prevLog.length && prevLog.every((l, i) => log[i] === l)) {
+    fresh = log.slice(prevLog.length);
+  } else {
+    for (let k = Math.min(prevLog.length, log.length); k > 0; k--) {
+      if (prevLog.slice(-k).join("\n") === log.slice(0, k).join("\n")) {
+        fresh = log.slice(k);
+        break;
+      }
+    }
+    if (!fresh.length && log.length && log[log.length - 1] !== prevLog[prevLog.length - 1]) {
+      fresh = [log[log.length - 1]];
+    }
+  }
+  prevLog = log;
+  // 一批只播最后一个事件，避免重叠
+  let name = null;
+  for (const line of fresh) name = voiceForLog(line) || name;
+  if (name) playVoice(name);
+}
+
+(function initVoice() {
+  const b = $("#voiceBtn");
+  const sync = () => { if (b) b.textContent = voiceOn ? "🔊" : "🔇"; };
+  sync();
+  if (b) b.onclick = () => {
+    voiceOn = !voiceOn;
+    try { localStorage.setItem("gameplat:voice", voiceOn ? "1" : "0"); } catch {}
+    if (!voiceOn && voiceCurrent) { try { voiceCurrent.pause(); } catch {} }
+    sync();
+  };
+  // 浏览器自动播放限制：首次交互后解锁并预加载
+  document.addEventListener("pointerdown", () => {
+    if (voiceUnlocked) return;
+    voiceUnlocked = true;
+    for (const n of VOICE_FILES) {
+      if (!voiceCache[n]) { voiceCache[n] = new Audio(`/voice/${n}.mp3`); voiceCache[n].preload = "auto"; }
+    }
+  }, { once: false });
+})();
+
+// ---------- 托管开关（服务端执行，手动操作自动取消） ----------
+
+function myAuto() {
+  return !!(roomInfo && roomInfo.autoSeats && mySeat >= 0 && roomInfo.autoSeats[mySeat]);
+}
+function updateAutoBtn() {
+  const b = $("#autoBtn");
+  if (!b) return;
+  const on = myAuto();
+  b.textContent = on ? "🤖 托管中（点取消）" : "🤖 托管";
+  b.classList.toggle("primary", on);
+  b.classList.toggle("auto-on", on);
+}
+(function initAuto() {
+  const b = $("#autoBtn");
+  if (b) b.onclick = () => send({ t: "auto", on: !myAuto() });
+})();
 
 // ---------- debug 栏（左信息/右日志默认隐藏，🐞 / D 键 / ?debug=1 打开） ----------
 

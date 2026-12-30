@@ -234,6 +234,29 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   eng3.st.pending = { tile: "d5", from: 0, kind: "discard", awaiting: [2], claimed: {}, deadline: Date.now() + 10000 };
   const act3 = r3.aiNextAction();
   assert(act3?.act?.choice === null, "AI 不碰不杠、不能胡就过", act3);
+
+  // ---- 托管：真人开托管后自动出牌/过碰，手动操作自动取消，记录带 auto 标记 ----
+  eng3.st.pending = null; eng3.st.turn = 0; eng3.st.drew = true;
+  eng3.st.hands[0] = ["d1","d2","d3","d4","d6","d7","b1","b2","b3","b6","b7","b8","z1","z2"];
+  await send(r3, h, { t: "auto", on: true });
+  assert(r3.autoSeats[0] === true, "开托管标记座位");
+  assert(h.last("state")?.room?.autoSeats?.[0] === true, "托管状态广播给客户端");
+  const autoAct = r3.autoNextAction();
+  assert(autoAct?.seat === 0 && autoAct?.act?.type === "discard" && autoAct?.act?.tile === "z2",
+    "托管自动打刚摸的牌", autoAct);
+  r3.aiDueAt = 0; await r3.alarm();
+  assert(r3.records.some((r: any) => r.seat === 0 && r.auto === true && r.action?.type === "discard"),
+    "托管动作记录带 auto 标记");
+  // 托管响应：能碰也自动过（不能胡时）
+  eng3.st.hands[0] = ["d5","d5","d1","d2","d3","b1","b2","b3","b7","b8","b9","z1","z2"];
+  eng3.st.pending = { tile: "d5", from: 1, kind: "discard", awaiting: [0], claimed: {}, deadline: Date.now() + 10000 };
+  const autoClaim = r3.autoNextAction();
+  assert(autoClaim?.seat === 0 && autoClaim?.act?.choice === null, "托管碰/杠自动过", autoClaim);
+  // 手动操作自动取消托管
+  eng3.st.pending = null; eng3.st.turn = 0; eng3.st.drew = true;
+  eng3.st.hands[0] = ["d1","d2","d3","d4","d6","d7","b1","b2","b3","b6","b7","b8","z1","z2"];
+  await send(r3, h, { t: "act", type: "discard", tile: "z2" });
+  assert(r3.autoSeats[0] === false, "手动出牌自动取消托管");
 }
 
 console.log("\n房间管理测试全部通过");

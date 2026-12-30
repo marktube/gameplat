@@ -401,3 +401,135 @@ body:not(.debug) #players, body:not(.debug) #log { display: none !important; }
 @media (max-width: 640px) and (orientation: portrait) {
   .river { width: min(300px, 58%, calc(100dvw - 162px)); }
 }
+
+/* ===== 2026-12-30 晚：高度预算防裁切 + 透视牌桌 + 放大牌河/牌组 + 托管按钮 ===== */
+
+/* debug 按钮放大到易点尺寸，仍低调 */
+.debugbtn {
+  min-width: 40px; min-height: 40px; padding: 6px 10px;
+  font-size: 20px; line-height: 1; border-radius: 10px; opacity: 0.6;
+}
+.autobtn { min-height: 40px; padding: 8px 14px; font-size: 15px; border-radius: 10px; }
+.autobtn.auto-on { box-shadow: 0 0 10px #d8a13a88; }
+
+/* 整体高度预算：顶部条 + 牌桌(弹性) + 操作 + 手牌 ≤ 100dvh，不滚动看手牌 */
+body { padding: 8px 12px; }
+#board:not(.hidden) { height: calc(100dvh - 16px); }
+body:not(.debug) #board:not(.hidden) { display: flex; flex-direction: column; }
+#board .topbar { flex: none; margin: 2px 0 6px; }
+#board .lobbyhint, #board .aibtns { flex: none; }
+#board .table { flex: 1 1 auto; min-height: 0; padding: 8px; }
+#board .stage { height: 100%; }
+#board .actions { flex: none; min-height: 42px; margin-top: 4px; }
+#board .hand { flex: none; margin: 4px 0 2px; flex-wrap: nowrap; }
+.hand .tile { flex: none; }
+.drawn-gap { flex: none; }
+
+/* 牌桌纵深：桌面渐变 + 中央椭圆光晕，模拟透视桌面 */
+.table {
+  background:
+    radial-gradient(ellipse 72% 58% at 50% 46%, rgba(46,110,70,0.5), rgba(12,23,20,0) 70%),
+    linear-gradient(180deg, #0a1411 0%, #10241d 55%, #16342a 100%);
+  border: 1px solid #2e4a41;
+}
+.stage { perspective: 1100px; }
+
+/* 牌河放大：随 stage 高度走，弃牌可辨认 */
+.river {
+  width: min(680px, 64%, calc(100dvh - 320px));
+  min-width: 300px;
+  margin-top: 40px;
+}
+.discardzone .pile { max-width: calc(6 * 42px); }
+.discardzone .tile.mini { width: 40px; height: 56px; margin: 1px; border-radius: 7px; }
+.discardzone .tile.mini.lastdiscard { outline-width: 3px; }
+
+/* 透视排布：左右弃牌区梯形倾斜（远端小、近端大），上家倒置带俯视倾斜 */
+.discardzone.pos-left {
+  transform: translate(-40%, -50%) rotate(-90deg) perspective(650px) rotateX(34deg);
+}
+.discardzone.pos-right {
+  transform: translate(40%, -50%) rotate(90deg) perspective(650px) rotateX(34deg);
+}
+.discardzone.pos-top {
+  transform: translateX(-50%) rotate(180deg) perspective(700px) rotateX(26deg);
+}
+.discardzone.pos-bottom {
+  transform: translateX(-50%) perspective(700px) rotateX(14deg);
+}
+
+/* 各家碰/杠牌组放大；左右家牌组透视倾斜 */
+.meldcorner .tile.mini { width: 34px; height: 47px; }
+.meldcorner .meldlabel { font-size: 14px; }
+.meldgroup { padding: 4px 7px; }
+.meldcorner.pos-left { transform: perspective(600px) rotateY(24deg); transform-origin: left center; }
+.meldcorner.pos-right { transform: perspective(600px) rotateY(-24deg); transform-origin: right center; }
+.revealed .tile.mini { width: 30px; height: 42px; }
+
+/* 他人牌背条放大 + 左右透视倾斜 */
+.backs .tile.mini { width: 28px; height: 40px; margin: 0 -4px; }
+.backs.pos-left .tile.mini, .backs.pos-right .tile.mini { width: 42px; height: 28px; margin: -4px 0; }
+.backs.pos-left { transform: translateY(-50%) perspective(550px) rotateY(36deg); }
+.backs.pos-right { transform: translateY(-50%) perspective(550px) rotateY(-36deg); }
+.backs.pos-top { transform: translateX(-50%) perspective(600px) rotateX(30deg); }
+
+/* 座位卡略放大 */
+.seatcard .avatar { width: 46px; height: 46px; }
+.seatmeta b { font-size: 16px; }
+.seatmeta span { font-size: 13px; }
+.centerpanel { width: 140px; height: 140px; }
+.cp-wall { font-size: 46px; }
+
+/* 手牌随高度缩放，完整一排 */
+.hand .tile { width: clamp(42px, 7.2dvh, 60px); height: auto; aspect-ratio: 5 / 7; margin: 2px; }
+
+/* debug 三栏同样受高度预算约束，日志内部滚动 */
+@media (min-width: 1024px) {
+  body.debug #board:not(.hidden) {
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto auto;
+  }
+  body.debug #board .table { min-height: 0; }
+  body.debug #board .log { min-height: 0; overflow-y: auto; }
+  body.debug .river { width: min(560px, 72%, calc(100dvh - 320px)); }
+}
+
+/* 手机横屏（及竖屏旋转后的横屏尺寸）：压缩但牌河/牌组仍可辨认 */
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(340px, 60%, calc(100dvh - 148px)); min-width: 200px; margin-top: 18px; }
+  .discardzone .pile { max-width: calc(6 * 27px); }
+  .discardzone .tile.mini { width: 25px; height: 35px; }
+  .meldcorner .tile.mini { width: 23px; height: 32px; }
+  .meldcorner .meldlabel { font-size: 11px; }
+  .revealed .tile.mini { width: 20px; height: 28px; }
+  .backs .tile.mini { width: 19px; height: 27px; }
+  .backs.pos-left .tile.mini, .backs.pos-right .tile.mini { width: 28px; height: 19px; }
+  .centerpanel { width: 92px; height: 92px; }
+  .cp-wall { font-size: 30px; }
+  .seatcard .avatar { width: 32px; height: 32px; }
+  .hand .tile { width: clamp(32px, 9.5dvh, 40px); }
+  #board .actions { min-height: 34px; }
+  .debugbtn { min-width: 38px; min-height: 38px; font-size: 18px; }
+  .autobtn { min-height: 38px; padding: 6px 10px; font-size: 14px; }
+  body.debug #board:not(.hidden) { grid-template-rows: auto minmax(0, 1fr) auto auto auto auto; }
+  body.debug #board .log { min-height: 0; overflow-y: auto; }
+}
+/* 竖屏旋转：可用高度是 dvw，公式换轴 */
+@media (max-width: 640px) and (orientation: portrait) {
+  #board:not(.hidden) { height: 100dvw; }
+  .river { width: min(340px, 60%, calc(100dvw - 148px)); }
+  .hand .tile { width: clamp(32px, 9.5dvw, 40px); }
+}
+#board:not(.hidden) { width: 100%; }
+body:not(.debug) #board:not(.hidden) { align-items: stretch; }
+#board .table, #board .topbar, #board .actions, #board .hand { width: 100%; }
+.voicebtn { min-width: 40px; min-height: 40px; padding: 6px 10px; font-size: 19px; line-height: 1; border-radius: 10px; opacity: 0.75; }
+.voicebtn:hover { opacity: 1; }
+/* Antigravity 审查修正：stage min-height 不击穿高度预算；横屏牌河公式收紧 */
+.stage:has(.river) { min-height: 0; }
+#board .table { overflow: hidden; }
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(340px, 60%, calc(100dvh - 196px)); }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .river { width: min(340px, 60%, calc(100dvw - 196px)); }
+}

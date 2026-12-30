@@ -30,6 +30,8 @@ export class RoomDO {
   seats: (string | null)[] = pad(null, null);
   seatTokens: (string | null)[] = pad(null, null);
   aiSeats: boolean[] = pad(null, false);
+  /** 真人托管座位（服务端自动摸打/过碰/自动胡，手动操作自动取消） */
+  autoSeats: boolean[] = pad(null, false);
   aiDueAt = 0;
   engine: GameEngine | null = null;
   /** 对局记录（供后续强化学习训练）：每步一条，含行动前全状态快照 */
@@ -62,6 +64,7 @@ export class RoomDO {
       this.seats = pad(meta.seats, null);
       this.seatTokens = pad(meta.seatTokens, null);
       this.aiSeats = pad(meta.aiSeats, false).map(Boolean);
+      this.autoSeats = pad(meta.autoSeats, false).map(Boolean);
       this.round = meta.round ?? 0;
       this.points = pad(meta.points, 0);
     }
@@ -102,6 +105,7 @@ export class RoomDO {
         seats: this.seats,
         seatTokens: this.seatTokens,
         aiSeats: this.aiSeats,
+        autoSeats: this.autoSeats,
         round: this.round,
         points: this.points,
       },
@@ -212,6 +216,12 @@ export class RoomDO {
           await this.manageAi(ws, seat, msg.t === "addai");
           return;
         }
+        if (msg.t === "auto") {
+          if (this.aiSeats[seat]) { this.sendErr(ws, "AI 座位无需托管"); return; }
+          this.autoSeats[seat] = msg.on === true;
+          await this.afterChange();
+          return;
+        }
         if (msg.t === "start") {
           await this.startGame(ws, seat);
           return;
@@ -233,6 +243,7 @@ export class RoomDO {
             this.sendErr(ws, r.error ?? "动作无效");
             return;
           }
+          this.autoSeats[seat] = false; // 手动操作成功才取消托管（无效点击不误清）
           this.recordAction(seat, { type, tile: tile ?? null, choice }, before);
           await this.afterChange();
           return;
@@ -261,6 +272,7 @@ export class RoomDO {
       this.seats[seat] = null;
       this.seatTokens[seat] = null;
       this.aiSeats[seat] = false;
+      this.autoSeats[seat] = false;
       await this.persist();
       this.broadcast();
     }
@@ -327,6 +339,7 @@ export class RoomDO {
         } catch {}
       }
     }
+    if (this.seats[seat] !== name) this.autoSeats[seat] = false; // 新入座者不继承托管
     this.seats[seat] = name;
     this.aiSeats[seat] = false;
     this.seatTokens[seat] = crypto.randomUUID();
@@ -407,6 +420,7 @@ export class RoomDO {
       this.sendErr(ws, `只有庄家（${this.seats[info.dealer] || `座位${info.dealer + 1}`}）才能开局`);
       return;
     }
+    this.autoSeats[seat] = false; // 手动开局成功才取消托管（被拒不误清）
     this.round = info.nextRound;
     this.engine = f.create({
       names: [...this.seats],
@@ -445,6 +459,7 @@ export class RoomDO {
       const names = ["🤖AI小狐", "🤖AI小猫", "🤖AI小狗", "🤖AI小熊"];
       this.seats[empty] = names.find((n) => !this.seats.includes(n)) ?? "🤖AI";
       this.aiSeats[empty] = true;
+      this.autoSeats[empty] = false;
       this.seatTokens[empty] = null;
     } else {
       const idx = this.aiSeats.lastIndexOf(true);
@@ -454,17 +469,25 @@ export class RoomDO {
       }
       this.seats[idx] = null;
       this.aiSeats[idx] = false;
+      this.autoSeats[idx] = false;
       this.seatTokens[idx] = null;
     }
     await this.persist();
     this.broadcast();
   }
 
-  /** 当前需要 AI 行动的座位与动作；没有则 null */
   aiNextAction(): { seat: number; act: any } | null {
+    return this.autoNextAction(true);
+  }
+
+  /** 当前需要自动行动（AI 或托管真人）的座位与动作；没有则 null。
+   *  策略：能胡自动胡，碰/杠自动过；自己回合打刚摸的牌，
+   *  若打摸牌会破坏听牌而有其它打法能保持听口，则打保持听口的那张。 */
+  autoNextAction(aiOnly = false): { seat: number; act: any } | null {
     if (!this.engine || this.engine.finished()) return null;
     for (let seat = 0; seat < SEAT_COUNT; seat++) {
-      if (!this.aiSeats[seat] || this.seats[seat] === null) continue;
+      const isAi = this.aiSeats[seat];
+      if ((!isAi && (aiOnly || !this.autoSeats[seat])) || this.seats[seat] === null) continue;
       const v: any = this.engine.view(seat);
       if (v.phase !== "playing") continue;
       // 响应阶段：能胡自动胡，否则过（不碰不杠）
@@ -477,7 +500,10 @@ export class RoomDO {
       // 自己回合：能自摸自动胡，否则拿什么打什么（打出刚摸的牌；无摸牌则打手牌第一张）
       if (!v.pending && v.turn === seat) {
         if (v.selfOptions?.canHu) return { seat, act: { type: "hu" } };
-        const tile = v.drawnTile || (Array.isArray(v.hand) ? v.hand[0] : null);
+        const keepTing: string[] = v.selfOptions?.canLiangTiles ?? [];
+        const tile = (v.drawnTile && (keepTing.length === 0 || keepTing.includes(v.drawnTile))
+          ? v.drawnTile
+          : keepTing[0]) || v.drawnTile || (Array.isArray(v.hand) ? v.hand[0] : null);
         if (tile) return { seat, act: { type: "discard", tile } };
       }
     }
@@ -511,6 +537,7 @@ export class RoomDO {
       round: st?.round ?? this.round,
       seat, name: seat >= 0 ? this.seats[seat] : null,
       ai: seat >= 0 ? !!this.aiSeats[seat] : false,
+      auto: seat >= 0 ? !!this.autoSeats[seat] : false,
       action, before,
       after: st ? structuredClone({ phase: st.phase, turn: st.turn, points: st.points,
                     lastWins: st.lastWins ?? [], nextSittingOut: st.nextSittingOut ?? -1 }) : null,
@@ -526,7 +553,7 @@ export class RoomDO {
   async afterChange() {
     await this.persist();
     // AI 有待办动作时稍等片刻再动，给真人看清牌局的时间
-    this.aiDueAt = this.aiNextAction() ? Date.now() + 800 : 0;
+    this.aiDueAt = this.autoNextAction() ? Date.now() + 800 : 0;
     await this.scheduleAlarm();
     this.broadcast();
   }
@@ -548,7 +575,7 @@ export class RoomDO {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       if (!this.engine || this.engine.finished()) return;
-      const ai = this.aiNextAction();
+      const ai = this.autoNextAction();
       if (ai && Date.now() >= this.aiDueAt) {
         const before = this.snapshot();
         const r = this.engine.action(ai.seat, ai.act);
@@ -557,7 +584,7 @@ export class RoomDO {
           await this.afterChange();
         } else {
           // AI 动作意外失败：停掉 AI 重试，只留回合超时兜底，避免 800ms 死循环饿死 onTimeout
-          console.error("AI action failed", ai, r.error);
+          console.error("auto action failed", ai, r.error);
           this.aiDueAt = 0;
           await this.persist();
           await this.scheduleAlarm();
@@ -583,7 +610,7 @@ export class RoomDO {
     if (seat < 0) return;
     const info = this.startInfo();
     const room = {
-      seats: this.seats, aiSeats: this.aiSeats, points: this.points,
+      seats: this.seats, aiSeats: this.aiSeats, autoSeats: this.autoSeats, points: this.points,
       nextDealer: info.dealer, nextSittingOut: info.sittingOut,
       activeNext: info.activeNext, dealerOnline: info.dealerOnline,
       canStart: info.canStart,
@@ -601,6 +628,7 @@ export class RoomDO {
     const room = {
       seats: this.seats,
       aiSeats: this.aiSeats,
+      autoSeats: this.autoSeats,
       points: this.points,
       nextDealer: info.dealer,
       nextSittingOut: info.sittingOut,
