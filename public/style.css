@@ -634,3 +634,22 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
 @media (max-width: 640px) and (orientation: portrait) {
   .river { width: min(500px, 62%, calc((100dvw - 170px) * 1.45)); }
 }
+
+/* 结算亮牌：各家手牌平铺在牌背位置，赢家金框高亮 */
+.finalhand { position: absolute; z-index: 6; display: flex; flex-wrap: wrap; gap: 1px;
+  background: rgba(12,23,20,0.88); border: 1px solid #2e4a41; border-radius: 8px; padding: 4px; }
+.finalhand .tile.mini { width: 30px; height: 42px; margin: 0; }
+.finalhand.winner { border-color: #d8a13a; box-shadow: 0 0 12px #d8a13a88; }
+.seatcard.winner { border-color: #d8a13a; box-shadow: 0 0 12px #d8a13a88; }
+.finalhand.pos-top { top: 8px; left: 50%; transform: translateX(-50%); max-width: 46%; justify-content: center; }
+.finalhand.pos-bottom { display: none; }
+.finalhand.pos-left { left: 12.5%; top: 50%; transform: translateY(-50%); flex-direction: column; max-height: 84%; }
+.finalhand.pos-right { right: 12.5%; top: 50%; transform: translateY(-50%); flex-direction: column; max-height: 84%; }
+.finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini { width: 27px; height: 37px; }
+@media (orientation: landscape) and (max-height: 540px), (max-width: 640px) and (orientation: portrait) {
+  .finalhand .tile.mini { width: 18px; height: 25px; }
+  .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini { width: 18px; height: 25px; }
+  .finalhand.pos-left { left: 19%; max-height: 96%; }
+  .finalhand.pos-right { right: 19%; max-height: 96%; }
+  .finalhand.pos-top { max-width: 52%; }
+}

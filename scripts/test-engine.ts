@@ -590,4 +590,35 @@ function bugangSetup() {
   else { console.error(`✗ 牌数不变量破坏 ${detail}`); process.exit(1); }
 }
 
+// 结算亮牌：对局中他人手牌/暗杠脱敏，phase=over 后公开，下一局恢复脱敏
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: 0,
+    active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  st.hands[1] = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "b1", "b2", "b3", "b4"];
+  st.melds.push({ seat: 1, type: "gang", kind: "an", tiles: ["z1", "z1", "z1", "z1"] });
+  const during: any = e.view(0);
+  const hiddenOk = !during.players[1].revealedHand &&
+    during.meldsAll.find((m: any) => m.kind === "an").tiles.every((t: string) => t === "back");
+  st.phase = "over";
+  const after: any = e.view(0);
+  const spec: any = e.view(null);
+  const shownOk = after.players[1].revealedHand?.length === 13 &&
+    after.players[1].finalReveal === true &&
+    spec.players[1].revealedHand?.length === 13 &&
+    after.meldsAll.find((m: any) => m.kind === "an").tiles.every((t: string) => t === "z1") &&
+    !after.players[3].revealedHand; // 轮空者无手牌不亮
+  st.phase = "playing";
+  const again: any = e.view(0);
+  const rehiddenOk = !again.players[1].revealedHand;
+  if (hiddenOk && shownOk && rehiddenOk) {
+    console.log("✓ 结算亮牌：对局中脱敏、结算公开手牌+暗杠翻开、下一局恢复脱敏");
+  } else {
+    console.error(`✗ 结算亮牌错误 hidden=${hiddenOk} shown=${shownOk} rehidden=${rehiddenOk}`);
+    process.exit(1);
+  }
+}
+
 console.log("\n引擎冒烟测试全部通过");

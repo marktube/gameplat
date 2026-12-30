@@ -630,9 +630,9 @@ class KawuxingEngine implements GameEngine {
 
   // ---------- 视图 / 持久化 ----------
 
-  /** 暗杠对他人只露牌背（tiles 用 "back" 占位），本人看全牌面 */
+  /** 暗杠对他人只露牌背（tiles 用 "back" 占位），本人看全牌面；结算阶段翻开 */
   maskMeld(m: Meld, viewer: number | null): Meld {
-    if (m.kind === "an" && m.seat !== viewer) {
+    if (m.kind === "an" && m.seat !== viewer && this.st.phase === "playing") {
       return { ...m, tiles: m.tiles.map(() => "back" as Tile) };
     }
     return m;
@@ -657,11 +657,14 @@ class KawuxingEngine implements GameEngine {
         handCount: st.hands[i]?.length ?? 0,
         melds: this.meldsOf(i).map((m) => this.maskMeld(m, seat)),
         liang: !!st.liang?.[i],
-        // 明牌后整手暗牌 + 听口公开给所有人
-        ...(st.liang?.[i]
+        // 明牌后整手暗牌 + 听口公开；牌局结束（结算）所有上场玩家亮牌
+        ...(st.liang?.[i] || (st.phase === "over" && st.active.includes(i) && (st.hands[i]?.length ?? 0) > 0)
           ? {
               revealedHand: sortHand(st.hands[i] ?? []),
-              revealedTing: tingTiles(st.hands[i] ?? [], this.meldsOf(i).length),
+              revealedTing: st.phase === "playing"
+                ? tingTiles(st.hands[i] ?? [], this.meldsOf(i).length)
+                : [],
+              finalReveal: st.phase === "over",
             }
           : {}),
       })),

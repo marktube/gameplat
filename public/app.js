@@ -389,8 +389,9 @@ function seatCard(v, seat, posName) {
   if (p.sittingOut) badges.push("轮空");
   if (seat === mySeat) badges.push("我");
   const turn = v.phase === "playing" && seat === v.turn;
+  const winner = v.phase === "over" && (v.lastWins || []).some((w) => w.seat === seat);
   const av = SEAT_AVATARS[seat] || SEAT_AVATARS[0];
-  return `<div class="seatcard pos-${posName}${turn ? " turn" : ""}${p.sittingOut ? " sitting" : ""}">` +
+  return `<div class="seatcard pos-${posName}${turn ? " turn" : ""}${winner ? " winner" : ""}${p.sittingOut ? " sitting" : ""}">` +
     `<img class="avatar" src="${av.src}" alt="${escapeHtml(av.name)}" title="${escapeHtml(av.name)}">` +
     `<div class="seatmeta"><b>${escapeHtml(p.name)}</b>` +
     `<span>${escapeHtml(av.name)} · ${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}` +
@@ -399,7 +400,14 @@ function seatCard(v, seat, posName) {
 
 function backsHtml(v, seat, posName) {
   const p = seat >= 0 ? v.players[seat] : null;
-  if (!p || !p.active || seat === mySeat || v.phase !== "playing") return "";
+  if (!p || !p.active || seat === mySeat) return "";
+  // 结算亮牌：牌背位置换成平铺手牌（左右竖列、上下横排），赢家高亮
+  if (v.phase === "over" && p.revealedHand && p.revealedHand.length) {
+    const winner = (v.lastWins || []).some((w) => w.seat === seat);
+    return `<div class="finalhand pos-${posName}${winner ? " winner" : ""}" title="${escapeHtml(p.name || "")} 手牌">` +
+      p.revealedHand.map(makeMini).join("") + `</div>`;
+  }
+  if (v.phase !== "playing") return "";
   const n = Math.min(p.handCount || 0, 14);
   return `<div class="backs pos-${posName}" title="${escapeHtml(p.name || "")} 手牌 ${p.handCount} 张">` +
     `<span class="tile mini back"></span>`.repeat(n) + `</div>`;
@@ -410,7 +418,7 @@ function meldCorner(v, seat, posName) {
   if (!p) return "";
   const mine = (v.meldsAll || []).filter((m) => m.seat === seat);
   let revealed = "";
-  if (p.liang) {
+  if (p.liang && v.phase === "playing") {
     revealed = `<div class="revealed"><span class="meldlabel">明牌</span>` +
       (p.revealedHand || []).map(makeMini).join("") +
       (p.revealedTing && p.revealedTing.length
