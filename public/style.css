@@ -653,3 +653,228 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
   .finalhand.pos-right { right: 19%; max-height: 96%; }
   .finalhand.pos-top { max-width: 52%; }
 }
+
+/* ===== 2026-12-30 手机适配重做（iPhone 13 Pro Safari 实测）=====
+   放弃竖屏 rotate（Safari 下占不满/重叠/手势轴反转），改为 grid 分区紧凑布局：
+   四家各占一区（座位卡+牌背/亮牌+牌组流式排布，物理防重叠），牌河居中 grid。
+   高度用 JS visualViewport 变量 --app-h（svh 兜底），避开 dvh 工具栏跳动。 */
+.zone { display: contents; }
+
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  body { padding: 0; min-height: 0; }
+  body:has(#board:not(.hidden)) { overflow: hidden; }
+  #board:not(.hidden), body.debug #board:not(.hidden) {
+    position: fixed; inset: 0; transform: none;
+    width: auto; max-width: none;
+    height: var(--app-h, 100svh);
+    display: flex; flex-direction: column; gap: 2px;
+    padding: max(4px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right))
+             max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    overflow: hidden;
+  }
+  body.debug #players { display: none !important; }
+  body.debug #log {
+    display: block !important; position: fixed; z-index: 60;
+    left: 6px; right: 6px; bottom: 6px; max-height: 42%; overflow-y: auto;
+    background: rgba(12,23,20,0.96); border: 1px solid #2e4a41;
+  }
+
+  /* 顶部条一行小按钮 */
+  #board .topbar { margin: 0; gap: 5px; flex-wrap: nowrap; min-height: 32px; }
+  #roomTag { font-size: 13px; letter-spacing: 1px; white-space: nowrap; }
+  .connstatus { font-size: 10px; margin: 0; white-space: nowrap; }
+  #startBtn { padding: 5px 10px; font-size: 13px; white-space: nowrap; }
+  .autobtn, .voicebtn, .debugbtn {
+    min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 13px; white-space: nowrap;
+  }
+  .voicebtn, .debugbtn { font-size: 16px; }
+  #lobbyHint { font-size: 11px; margin: 0; min-height: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #lobbyHint:empty { display: none; }
+  /* AI 管理收成一行小按钮，说明文字隐藏 */
+  #aiBtns { margin: 0; gap: 5px; flex-wrap: nowrap; overflow: hidden; }
+  #aiBtns:empty { display: none; }
+  #aiBtns button { padding: 4px 9px; font-size: 12px; white-space: nowrap; }
+  #aiBtns .dim { display: none; }
+
+  #board .table { padding: 4px; }
+  #board .stage { display: grid; gap: 3px; overflow: hidden; }
+  .stage-lobby { grid-column: 1 / -1; align-self: center; padding: 12px 0; font-size: 17px; }
+
+  /* 方位区：内部流式排布，不再绝对定位 */
+  .zone {
+    display: flex; min-width: 0; min-height: 0; overflow: hidden; gap: 4px;
+  }
+  .zone-top { grid-area: top; flex-direction: row; align-items: center; justify-content: center; }
+  .zone-bottom { grid-area: bottom; flex-direction: row; align-items: center; justify-content: space-between; }
+  .zone-left { grid-area: left; flex-direction: column; align-items: center; justify-content: flex-start; }
+  .zone-right { grid-area: right; flex-direction: column; align-items: center; justify-content: flex-start; }
+
+  .seatcard {
+    position: static; transform: none; flex: none;
+    max-width: 100%; padding: 2px 6px 2px 2px; gap: 5px; border-radius: 8px;
+  }
+  .seatcard.pos-right { flex-direction: row-reverse; padding: 2px 2px 2px 6px; }
+  .seatcard .avatar { width: 26px; height: 26px; font-size: 13px; border-radius: 6px; }
+  .seatmeta b { font-size: 12px; }
+  .seatmeta span { font-size: 10px; }
+
+  .backs { position: static; transform: none; flex-wrap: wrap; justify-content: center; max-width: 100%; }
+  .backs .tile.mini { width: 13px; height: 19px; margin: 0 -2px; }
+  .backs.pos-left .tile.mini, .backs.pos-right .tile.mini { width: 13px; height: 19px; margin: 0 -2px; }
+
+  .finalhand { position: static; transform: none; max-width: 100%; max-height: none; padding: 3px; justify-content: center; }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini {
+    width: 16px; height: 23px;
+  }
+
+  .meldcorner {
+    position: static; transform: none; max-width: 100%; max-height: none;
+    display: flex; flex-wrap: wrap; gap: 2px; justify-content: center; text-align: left;
+  }
+  .meldgroup { padding: 2px 4px; margin-right: 0; border-radius: 6px; }
+  .meldcorner .tile.mini { width: 17px; height: 24px; }
+  .meldcorner .meldlabel { font-size: 10px; margin-right: 2px; }
+  .revealed { margin-top: 0; padding: 3px 4px; }
+  .revealed .tile.mini { width: 15px; height: 21px; }
+
+  /* 牌河 grid：上下横排、左右竖列、中央面板居中，全部静态分区 */
+  .river {
+    grid-area: river; position: relative; width: 100%; height: 100%;
+    min-width: 0; min-height: 0; margin: 0; aspect-ratio: auto;
+    display: grid; gap: 2px;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: ". top ." "left center right" ". bottom .";
+  }
+  .discardzone {
+    position: static; transform: none; min-width: 0; min-height: 0;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .discardzone.pos-top { grid-area: top; }
+  .discardzone.pos-bottom { grid-area: bottom; }
+  .discardzone.pos-left { grid-area: left; }
+  .discardzone.pos-right { grid-area: right; }
+  .discardzone .pile { max-width: 100%; max-height: 100%; justify-content: center; }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile {
+    flex-direction: row; flex-wrap: wrap; max-width: calc(8 * 21px);
+  }
+  .discardzone.pos-left .pile, .discardzone.pos-right .pile {
+    flex-direction: column; flex-wrap: wrap; max-height: 100%;
+  }
+  .discardzone .tile.mini { width: 19px; height: 27px; margin: 1px; border-radius: 4px; }
+  .centerpanel {
+    grid-area: center; position: relative; left: auto; top: auto; transform: none;
+    width: 66px; height: 66px; border-radius: 10px; align-self: center; justify-self: center;
+  }
+  .cp-round { font-size: 10px; } .cp-wall { font-size: 24px; } .cp-sub { font-size: 9px; }
+
+  /* 操作区一行可横滑，结算文案不撑高 */
+  #board .actions {
+    min-height: 30px; margin: 0; gap: 5px; flex-wrap: nowrap;
+    justify-content: flex-end; overflow-x: auto; overflow-y: hidden;
+  }
+  #board .actions .dim, #board .actions .result { font-size: 12px; white-space: nowrap; }
+  #board .actions button { padding: 5px 10px; font-size: 13px; white-space: nowrap; flex: none; }
+  button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 17px; height: 24px; }
+
+  #board .hand { margin: 0; justify-content: center; overflow: visible; }
+  .hand .tile { margin: 1px; }
+
+  /* 弹窗不旋转 */
+  .overlay { inset: 0; width: auto; height: auto; transform: none; }
+  .claimbox { padding: 14px 18px; max-width: 92vw; }
+  #claimTitle { font-size: 16px; }
+  #claimTitle .tile.mini { width: 34px; height: 48px; }
+  #claimCount { font-size: 19px; }
+  .claimbtns button { font-size: 17px; padding: 10px 20px; }
+}
+
+/* 手机横屏：左右区定宽，中间牌河吃满剩余 */
+@media (max-height: 540px) and (orientation: landscape) {
+  #board .stage {
+    grid-template-columns: 138px minmax(0, 1fr) 138px;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: ". top ." "left river right" "bottom bottom bottom";
+  }
+  .hand .tile { width: clamp(29px, calc(var(--app-h, 100svh) * 0.105), 40px); }
+  .drawn-gap { width: 10px; }
+}
+/* 横屏工具栏压缩（可用高 ≤340）：再收一档 */
+@media (max-height: 340px) and (orientation: landscape) {
+  #board .topbar { min-height: 28px; }
+  .autobtn, .voicebtn, .debugbtn { min-height: 28px; }
+  #board .stage { grid-template-columns: 126px minmax(0, 1fr) 126px; }
+  .seatcard .avatar { width: 22px; height: 22px; }
+  .seatmeta span { display: none; }
+  .discardzone .tile.mini { width: 16px; height: 23px; }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile { max-width: calc(8 * 18px); }
+  .centerpanel { width: 54px; height: 54px; }
+  .cp-wall { font-size: 19px; } .cp-sub { display: none; }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini { width: 14px; height: 20px; }
+  .meldcorner .tile.mini { width: 15px; height: 21px; }
+  #board .actions { min-height: 26px; }
+}
+
+/* 手机竖屏：纵向堆叠不旋转；左右家并排，牌河居中，手牌双排大牌 */
+@media (max-width: 900px) and (orientation: portrait) {
+  .connstatus { display: none; }
+  #board .stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "top top" "left right" "river river" "bottom bottom";
+  }
+  .zone-left { align-items: flex-start; }
+  .zone-right { align-items: flex-end; }
+  .zone-left .meldcorner, .zone-left .backs, .zone-left .finalhand { justify-content: flex-start; }
+  .zone-right .meldcorner, .zone-right .backs, .zone-right .finalhand { justify-content: flex-end; }
+  .discardzone .tile.mini { width: 20px; height: 28px; }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile { max-width: calc(8 * 22px); }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini { width: 18px; height: 25px; }
+  #board .actions { flex-wrap: wrap; justify-content: center; overflow: visible; }
+  #board .hand { flex-wrap: wrap; }
+  .hand .tile { width: min(46px, calc((100vw - 44px) / 8)); }
+  .drawn-gap { width: 8px; }
+}
+
+/* 手机端覆盖旧 pos- 绝对定位规则（特异性更高，须显式重置 transform） */
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  .seatcard.pos-top, .seatcard.pos-bottom, .seatcard.pos-left, .seatcard.pos-right,
+  .backs.pos-top, .backs.pos-left, .backs.pos-right,
+  .finalhand.pos-top, .finalhand.pos-left, .finalhand.pos-right,
+  .meldcorner.pos-top, .meldcorner.pos-bottom, .meldcorner.pos-left, .meldcorner.pos-right,
+  .discardzone.pos-top, .discardzone.pos-bottom, .discardzone.pos-left, .discardzone.pos-right {
+    position: static; transform: none; left: auto; right: auto; top: auto; bottom: auto;
+  }
+  .finalhand.pos-bottom { display: none; }
+  .zone > * { flex: none; }
+  .zone-left, .zone-right { justify-content: center; }
+}
+
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  .backs.pos-top, .backs.pos-left, .backs.pos-right,
+  .finalhand.pos-top, .finalhand.pos-left, .finalhand.pos-right { flex-direction: row; }
+  .zone-left, .zone-right { justify-content: flex-start; }
+  .discardzone .pile { width: auto; }
+}
+
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  .discardzone .tile.mini { width: 17px; height: 24px; }
+  .discardzone.pos-top .pile, .discardzone.pos-bottom .pile { max-width: calc(12 * 19px); }
+  .discardzone.pos-left .pile, .discardzone.pos-right .pile { height: 100%; }
+  .seatmeta span { font-size: 9.5px; }
+}
+@media (max-height: 340px) and (orientation: landscape) {
+  .zone { gap: 2px; }
+  .finalhand .tile.mini, .finalhand.pos-left .tile.mini, .finalhand.pos-right .tile.mini { width: 13px; height: 18px; }
+  .meldcorner .tile.mini { width: 14px; height: 19px; }
+  .discardzone .tile.mini { width: 15px; height: 21px; }
+}
+
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  .river { grid-template-areas: "top top top" "left center right" "bottom bottom bottom"; }
+}

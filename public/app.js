@@ -1,4 +1,14 @@
 const $ = (s) => document.querySelector(s);
+
+// Safari 工具栏伸缩时 dvh 会跳动：用 visualViewport 实际可用高度驱动布局
+function syncAppHeight() {
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  if (h > 0) document.documentElement.style.setProperty("--app-h", h + "px");
+}
+syncAppHeight();
+window.addEventListener("resize", syncAppHeight);
+window.addEventListener("orientationchange", () => setTimeout(syncAppHeight, 60));
+if (window.visualViewport) window.visualViewport.addEventListener("resize", syncAppHeight);
 let ws = null;
 let view = null;
 let roomInfo = null;
@@ -451,10 +461,13 @@ function renderStage(v) {
   const dealerName = v.players[v.dealer] ? v.players[v.dealer].name : "";
   const turnPos = Object.keys(pos).find((k) => pos[k] === v.turn && v.phase === "playing") || "";
   const sides = ["bottom", "right", "top", "left"];
+  // 按方位分组：桌面 .zone{display:contents} 保持原绝对定位；手机端 grid 分区防重叠
+  const zone = (s) =>
+    `<div class="zone zone-${s}">` +
+    seatCard(v, pos[s], s) + backsHtml(v, pos[s], s) + meldCorner(v, pos[s], s) +
+    `</div>`;
   st.innerHTML =
-    sides.map((s) => seatCard(v, pos[s], s)).join("") +
-    sides.map((s) => backsHtml(v, pos[s], s)).join("") +
-    sides.map((s) => meldCorner(v, pos[s], s)).join("") +
+    zone("top") + zone("left") +
     `<div class="river">` +
       sides.map((s) => discardZone(v, pos[s], s)).join("") +
       `<div class="centerpanel">` +
@@ -463,7 +476,8 @@ function renderStage(v) {
         `<div class="cp-wall">${v.wallRemaining}</div>` +
         `<div class="cp-sub">余牌 · 庄 ${escapeHtml(dealerName || "")}</div>` +
       `</div>` +
-    `</div>`;
+    `</div>` +
+    zone("right") + zone("bottom");
 }
 
 function render() {
