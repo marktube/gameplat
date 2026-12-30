@@ -311,6 +311,10 @@ function renderLobby(m) {
     el.appendChild(d);
   });
   renderAiBtns();
+  const stg = $("#stage");
+  if (stg) stg.innerHTML = `<div class="stage-lobby">🀄 等待开局<br><span>四人房间 · 三人上场 · 赢者轮空</span></div>`;
+  const hd = $("#hand"); if (hd) hd.innerHTML = "";
+  const ac = $("#actions"); if (ac) ac.innerHTML = "";
   const count = m.seats.filter(Boolean).length;
   const btn = $("#startBtn");
   const hint = $("#lobbyHint");
@@ -335,6 +339,117 @@ function renderLobby(m) {
 
 // ---------- 牌局 ----------
 
+
+// ---------- 雀魂式牌桌（相对座位：我=下，下家=右，轮空/对家=上，上家=左） ----------
+
+function seatPositions(v) {
+  const pos = { bottom: mySeat, right: -1, top: -1, left: -1 };
+  const base = mySeat >= 0 ? mySeat : 0;
+  const active = (v.active || []).filter((i) => v.players[i]);
+  if (active.includes(mySeat)) {
+    const i = active.indexOf(mySeat);
+    pos.right = active[(i + 1) % active.length];
+    pos.left = active[(i + active.length - 1) % active.length];
+    // 上方：轮空者；三人局无轮空则为空位（-1）
+    pos.top = v.players.findIndex((p) => p.sittingOut);
+  } else {
+    // 我轮空/观战：三名上场者按座位顺序从我下家起排右/上/左
+    const order = [...active].sort((a, b) =>
+      ((a - base + 4) % 4) - ((b - base + 4) % 4));
+    [pos.right, pos.top, pos.left] = [order[0] ?? -1, order[1] ?? -1, order[2] ?? -1];
+  }
+  return pos;
+}
+
+// 四家头像按座位固定分配：0守岸人 1椿 2吟霖 3Tifa
+const SEAT_AVATARS = [
+  { src: "/avatars/shorekeeper.webp", name: "守岸人" },
+  { src: "/avatars/camellya.webp", name: "椿" },
+  { src: "/avatars/yinlin.webp", name: "吟霖" },
+  { src: "/avatars/tifa.webp", name: "Tifa" },
+];
+
+function seatCard(v, seat, posName) {
+  const p = seat >= 0 ? v.players[seat] : null;
+  if (!p || !p.name) {
+    return `<div class="seatcard pos-${posName} empty"><div class="avatar">空</div>` +
+      `<div class="seatmeta"><b>空位</b><span>轮空位</span></div></div>`;
+  }
+  const badges = [];
+  if (seat === v.dealer) badges.push("庄");
+  if (p.liang) badges.push("明");
+  if (p.sittingOut) badges.push("轮空");
+  if (seat === mySeat) badges.push("我");
+  const turn = v.phase === "playing" && seat === v.turn;
+  const av = SEAT_AVATARS[seat] || SEAT_AVATARS[0];
+  return `<div class="seatcard pos-${posName}${turn ? " turn" : ""}${p.sittingOut ? " sitting" : ""}">` +
+    `<img class="avatar" src="${av.src}" alt="${escapeHtml(av.name)}" title="${escapeHtml(av.name)}">` +
+    `<div class="seatmeta"><b>${escapeHtml(p.name)}</b>` +
+    `<span>${escapeHtml(av.name)} · ${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}` +
+    `${p.active && v.phase === "playing" ? ` · ${p.handCount} 张` : ""}</span></div></div>`;
+}
+
+function backsHtml(v, seat, posName) {
+  const p = seat >= 0 ? v.players[seat] : null;
+  if (!p || !p.active || seat === mySeat || v.phase !== "playing") return "";
+  const n = Math.min(p.handCount || 0, 14);
+  return `<div class="backs pos-${posName}" title="${escapeHtml(p.name || "")} 手牌 ${p.handCount} 张">` +
+    `<span class="tile mini back"></span>`.repeat(n) + `</div>`;
+}
+
+function meldCorner(v, seat, posName) {
+  const p = seat >= 0 ? v.players[seat] : null;
+  if (!p) return "";
+  const mine = (v.meldsAll || []).filter((m) => m.seat === seat);
+  let revealed = "";
+  if (p.liang) {
+    revealed = `<div class="revealed"><span class="meldlabel">明牌</span>` +
+      (p.revealedHand || []).map(makeMini).join("") +
+      (p.revealedTing && p.revealedTing.length
+        ? `<span class="dim ting">听 ${p.revealedTing.map(makeMini).join("")}</span>` : "") +
+      `</div>`;
+  }
+  if (!mine.length && !revealed) return "";
+  return `<div class="meldcorner pos-${posName}">` +
+    `<span class="pname">${escapeHtml(p.name || "")}</span>` +
+    mine.map(meldGroup).join("") + revealed + `</div>`;
+}
+
+function discardZone(v, seat, posName) {
+  const p = seat >= 0 ? v.players[seat] : null;
+  const pile = seat >= 0 ? (v.discards[seat] || []) : [];
+  const last = v.lastDiscard && v.lastDiscard.seat === seat && pile[pile.length - 1] === v.lastDiscard.tile ? pile.length - 1 : -1;
+  const tiles = pile.map((t, i) =>
+    i === last
+      ? makeMini(t).replace('class="tile mini', 'class="tile mini lastdiscard')
+      : makeMini(t)).join("");
+  return `<div class="discardzone pos-${posName}">` +
+    `<span class="pname">${escapeHtml(p && p.name ? p.name : "空位")}</span>` +
+    `<div class="pile">${tiles}</div></div>`;
+}
+
+function renderStage(v) {
+  const st = $("#stage");
+  if (!st) return;
+  const pos = seatPositions(v);
+  const dealerName = v.players[v.dealer] ? v.players[v.dealer].name : "";
+  const turnPos = Object.keys(pos).find((k) => pos[k] === v.turn && v.phase === "playing") || "";
+  const sides = ["bottom", "right", "top", "left"];
+  st.innerHTML =
+    sides.map((s) => seatCard(v, pos[s], s)).join("") +
+    sides.map((s) => backsHtml(v, pos[s], s)).join("") +
+    sides.map((s) => meldCorner(v, pos[s], s)).join("") +
+    `<div class="river">` +
+      sides.map((s) => discardZone(v, pos[s], s)).join("") +
+      `<div class="centerpanel">` +
+        sides.map((s) => `<span class="turnedge edge-${s}${s === turnPos ? " on" : ""}"></span>`).join("") +
+        `<div class="cp-round">第 ${v.round + 1} 局</div>` +
+        `<div class="cp-wall">${v.wallRemaining}</div>` +
+        `<div class="cp-sub">余牌 · 庄 ${escapeHtml(dealerName || "")}</div>` +
+      `</div>` +
+    `</div>`;
+}
+
 function render() {
   const v = view;
   if (v.phase === "playing") { const ab = $("#aiBtns"); if (ab) ab.innerHTML = ""; }
@@ -357,59 +472,7 @@ function render() {
       `<span>${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}</span>`;
     pl.appendChild(d);
   });
-  const dealerName = v.players[v.dealer] ? v.players[v.dealer].name : "";
-  const sitterName = v.sittingOut >= 0 && v.players[v.sittingOut]
-    ? v.players[v.sittingOut].name : "";
-  $("#wallinfo").textContent =
-    `余牌 ${v.wallRemaining} · 第 ${v.round + 1} 局 · 庄家 ${dealerName || ""}` +
-    (sitterName ? ` · ${sitterName} 轮空` : "");
-
-  const ml = $("#melds");
-  ml.innerHTML = "";
-  let anyMeld = false;
-  v.players.forEach((p) => {
-    const mine = (v.meldsAll || []).filter((m) => m.seat === p.seat);
-    if (!mine.length) return;
-    anyMeld = true;
-    const d = document.createElement("div");
-    d.className = "meldrow";
-    d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")}</span>` +
-      mine.map(meldGroup).join("");
-    ml.appendChild(d);
-  });
-  if (!anyMeld) ml.innerHTML = `<div class="dimrow">暂无碰 / 杠</div>`;
-
-  const rw = $("#revealedWrap");
-  const rv = $("#revealed");
-  if (rw && rv) {
-    rv.innerHTML = "";
-    let anyLiang = false;
-    v.players.forEach((p) => {
-      if (!p.liang) return;
-      anyLiang = true;
-      const d = document.createElement("div");
-      d.className = "meldrow";
-      d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")} 明</span>` +
-        (p.revealedHand || []).map(makeMini).join("") +
-        (p.revealedTing && p.revealedTing.length
-          ? `<span class="dim ting">听 ${p.revealedTing.map(makeMini).join("")}</span>` : "");
-      rv.appendChild(d);
-    });
-    rw.classList.toggle("hidden", !anyLiang);
-  }
-
-  const dl = $("#discards");
-  dl.innerHTML = "";
-  v.discards.forEach((pile, i) => {
-    const p = v.players[i];
-    if (!p || (!p.active && !pile.length)) return;
-    const d = document.createElement("div");
-    d.className = "discardrow";
-    d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")}</span>` +
-      (pile.length ? pile.map(makeMini).join("") : "<span class='dim'>（无）</span>");
-    dl.appendChild(d);
-  });
-
+  renderStage(v);
   renderHand(v);
   renderActions();
   $("#log").innerHTML = (v.log || []).slice(-12)
@@ -598,6 +661,29 @@ function renderActions() {
     a.appendChild(s);
   }
 }
+
+// ---------- debug 栏（左信息/右日志默认隐藏，🐞 / D 键 / ?debug=1 打开） ----------
+
+function setDebug(on) {
+  document.body.classList.toggle("debug", on);
+  try { localStorage.setItem("gameplat:debug", on ? "1" : "0"); } catch {}
+}
+(function initDebug() {
+  const q = new URLSearchParams(location.search).get("debug");
+  let on = false;
+  try { on = localStorage.getItem("gameplat:debug") === "1"; } catch {}
+  if (q === "1") on = true;
+  if (q === "0") on = false;
+  setDebug(on);
+  const b = $("#debugBtn");
+  if (b) b.onclick = () => setDebug(!document.body.classList.contains("debug"));
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "d" || e.key === "D") &&
+        !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) {
+      setDebug(!document.body.classList.contains("debug"));
+    }
+  });
+})();
 
 // ---------- 启动 ----------
 

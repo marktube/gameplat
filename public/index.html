@@ -24,21 +24,12 @@
     <span id="roomTag"></span>
     <span id="connStatus" class="connstatus"></span>
     <button id="startBtn" class="primary hidden">开始牌局</button>
+    <button id="debugBtn" class="debugbtn" title="显示/隐藏信息与日志栏（D）">🐞</button>
   </div>
   <div id="players" class="players"></div>
   <div id="lobbyHint" class="lobbyhint"></div>
   <div id="aiBtns" class="aibtns"></div>
-  <div id="table" class="table">
-    <div class="sectiontitle">碰 / 杠牌组</div>
-    <div id="melds"></div>
-    <div id="revealedWrap" class="hidden">
-      <div class="sectiontitle">明牌</div>
-      <div id="revealed"></div>
-    </div>
-    <div class="sectiontitle">弃牌</div>
-    <div id="discards"></div>
-    <div id="wallinfo" class="wallinfo"></div>
-  </div>
+  <div id="table" class="table"><div id="stage" class="stage"></div></div>
   <div id="actions" class="actions"></div>
   <div id="hand" class="hand"></div>
   <div id="log" class="log"></div>
