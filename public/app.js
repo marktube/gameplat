@@ -424,11 +424,14 @@ function renderActions() {
   if (!view || view.phase !== "playing") {
     ov.classList.add("hidden");
     if (view && view.lastWin) {
-      const w = view.players[view.lastWin.seat];
+      const wins = view.lastWins && view.lastWins.length ? view.lastWins : [view.lastWin];
       const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
-      a.innerHTML = `<span class="result">${escapeHtml(w.name || "")} ${byText} ` +
-        `${makeMini(view.lastWin.tile)}（${escapeHtml(view.lastWin.fans.join("、"))}）` +
-        `${r.nextSittingOut >= 0 ? " 赢者下一局轮空" : ""}</span>`;
+      const names = wins.map((x) =>
+        `${escapeHtml(view.players[x.seat]?.name || "")}（${escapeHtml(x.fans.join("、"))}）`).join("、");
+      const sitter = r.nextSittingOut >= 0
+        ? `，${escapeHtml(seatName(seats, r.nextSittingOut))} 下一局轮空` : "";
+      a.innerHTML = `<span class="result">${wins.length > 1 ? "一炮多响！" : ""}${names} ${byText} ` +
+        `${makeMini(view.lastWin.tile)}${sitter}</span>`;
     } else if (view) {
       a.innerHTML = `<span class="result">荒庄流局${r.nextSittingOut >= 0 ? "，轮空者不变" : ""}</span>`;
     }

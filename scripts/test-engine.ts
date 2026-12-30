@@ -309,4 +309,33 @@ function bugangSetup() {
   }
 }
 
+
+// 11) 一炮多响：两家同胡一张牌，放炮者逐家赔付且下一局轮空
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: 0,
+    active: [0, 1, 2], dealer: 1,
+  });
+  const st: any = (e as any).st;
+  const tingD9 = ["d1", "d1", "d1", "b1", "b2", "b3", "b7", "b8", "b9", "d7", "d8", "d5", "d5"];
+  st.hands[0] = [...tingD9];
+  st.hands[2] = [...tingD9];
+  st.hands[1] = ["d9", "z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.turn = 1; st.drew = true; st.pending = null; st.melds = [];
+  const rD = e.action(1, { type: "discard", tile: "d9" });
+  const r0 = e.action(0, { type: "claim", choice: "hu" });
+  const midPhase = st.phase;
+  const r2 = e.action(2, { type: "claim", choice: "hu" });
+  if (rD.ok && r0.ok && midPhase === "playing" && r2.ok &&
+      st.phase === "over" && st.lastWins.length === 2 &&
+      st.points[0] > 0 && st.points[2] > 0 &&
+      st.points[1] === -(st.points[0] + st.points[2]) && st.points[3] === 0 &&
+      st.nextSittingOut === 1) {
+    console.log("✓ 一炮多响两家同胡、放炮者逐家赔付并轮空");
+  } else {
+    console.error(`✗ 一炮多响错误 rD=${JSON.stringify(rD)} r0=${JSON.stringify(r0)} r2=${JSON.stringify(r2)} phase=${st.phase} lastWins=${JSON.stringify(st.lastWins)} points=${JSON.stringify(st.points)} nextSittingOut=${st.nextSittingOut}`);
+    process.exit(1);
+  }
+}
+
 console.log("\n引擎冒烟测试全部通过");

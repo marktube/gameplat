@@ -313,8 +313,11 @@ export class RoomDO {
     const nextRound = this.engine ? (prev?.round ?? this.round) + 1 : this.round;
     let sittingOut = -1;
     if (occupied.length === SEAT_COUNT) {
-      if (prev?.lastWin && occupied.includes(prev.lastWin.seat)) {
-        sittingOut = prev.lastWin.seat;
+      const prevSitter = Number.isInteger(prev?.nextSittingOut) && prev.nextSittingOut >= 0
+        ? prev.nextSittingOut
+        : prev?.lastWin?.seat;
+      if (Number.isInteger(prevSitter) && occupied.includes(prevSitter)) {
+        sittingOut = prevSitter;
       } else if (Array.isArray(prev?.active)) {
         sittingOut = occupied.find((s) => !prev.active.includes(s)) ?? occupied[SEAT_COUNT - 1];
       } else {

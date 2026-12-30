@@ -78,6 +78,10 @@ interface KWState {
   pending: Pending | null;
   points: number[];
   lastWin: WinInfo | null;
+  /** 一炮多响时全部赢家；单赢时与 lastWin 同一人 */
+  lastWins: WinInfo[];
+  /** 下一局轮空座位：单赢=赢家，多响=放炮者，流局=-1（轮空者不变） */
+  nextSittingOut: number;
   log: string[];
 }
 
@@ -122,6 +126,8 @@ class KawuxingEngine implements GameEngine {
       pending: null,
       points: Array.from({ length: seatCount }, (_, i) => init.points[i] ?? 0),
       lastWin: null,
+      lastWins: [],
+      nextSittingOut: -1,
       log: [],
     };
     this.deal();
@@ -157,6 +163,8 @@ class KawuxingEngine implements GameEngine {
     st.pending = null;
     st.afterGang = false;
     st.lastWin = null;
+    st.lastWins = [];
+    st.nextSittingOut = -1;
     st.turn = st.dealer;
     this.draw(st.dealer, false); // 庄家第 14 张
     const sitter = this.sittingOut();
@@ -323,10 +331,10 @@ class KawuxingEngine implements GameEngine {
     const st = this.st;
     const p = st.pending as Pending;
     st.pending = null;
-    // 胡 > 杠 > 碰（TODO: 一炮多响时多家同时胡）
+    // 胡 > 杠 > 碰；一炮多响：能胡的都胡（抢杠同理）
     const huSeats = p.awaiting.filter((s) => p.claimed[s] === "hu");
     if (huSeats.length > 0) {
-      return this.win(huSeats[0], p.kind === "bugang" ? "qianggang" : "dianpao", p.from, p.tile);
+      return this.winMulti(huSeats, p.kind === "bugang" ? "qianggang" : "dianpao", p.from, p.tile);
     }
     if (p.kind === "bugang") {
       this.completeBugang(p.from, p.tile);
@@ -445,35 +453,47 @@ class KawuxingEngine implements GameEngine {
   // ---------- 胡牌与计分 ----------
 
   win(seat: number, by: "zimo" | "dianpao" | "qianggang", from: number | null, tile: Tile): ActionResult {
+    return this.winMulti([seat], by, from, tile);
+  }
+
+  /** 一炮多响：多位赢家各按自己的番数结算，放炮者逐家赔付 */
+  winMulti(seats: number[], by: "zimo" | "dianpao" | "qianggang", from: number | null, tile: Tile): ActionResult {
     const st = this.st;
-    const hand = by === "zimo" ? st.hands[seat] : [...st.hands[seat], tile];
-    const melds = this.meldsOf(seat);
-    const fans = huFans(hand, melds.length, melds.flatMap((m) => m.tiles), {
-      gangKai: by === "zimo" && st.afterGang,
-      qianggang: by === "qianggang",
-    });
-    let unit = KW_CONFIG.scoring.base;
-    for (const f of fans) unit *= KW_CONFIG.fans[f] ?? 1;
-    const delta = this.names.map(() => 0);
-    if (by === "zimo") {
-      for (const s of st.active) {
-        if (s === seat) continue;
-        delta[s] -= unit * KW_CONFIG.scoring.zimoMul;
-        delta[seat] += unit * KW_CONFIG.scoring.zimoMul;
+    const wins: WinInfo[] = [];
+    for (const seat of seats) {
+      const hand = by === "zimo" ? st.hands[seat] : [...st.hands[seat], tile];
+      const melds = this.meldsOf(seat);
+      const fans = huFans(hand, melds.length, melds.flatMap((m) => m.tiles), {
+        gangKai: by === "zimo" && st.afterGang,
+        qianggang: by === "qianggang",
+      });
+      let unit = KW_CONFIG.scoring.base;
+      for (const f of fans) unit *= KW_CONFIG.fans[f] ?? 1;
+      const delta = this.names.map(() => 0);
+      if (by === "zimo") {
+        for (const s of st.active) {
+          if (s === seat) continue;
+          delta[s] -= unit * KW_CONFIG.scoring.zimoMul;
+          delta[seat] += unit * KW_CONFIG.scoring.zimoMul;
+        }
+      } else {
+        const payer = from as number;
+        delta[payer] -= unit * KW_CONFIG.scoring.dianpaoMul;
+        delta[seat] += unit * KW_CONFIG.scoring.dianpaoMul;
       }
-    } else {
-      const payer = from as number;
-      delta[payer] -= unit * KW_CONFIG.scoring.dianpaoMul;
-      delta[seat] += unit * KW_CONFIG.scoring.dianpaoMul;
+      for (let s = 0; s < this.names.length; s++) st.points[s] += delta[s];
+      wins.push({ seat, by, from, tile, fans, unit, delta });
+      const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠胡" : "点炮胡";
+      this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、")}）`);
     }
-    for (let s = 0; s < this.names.length; s++) st.points[s] += delta[s];
-    st.lastWin = { seat, by, from, tile, fans, unit, delta };
+    st.lastWins = wins;
+    st.lastWin = wins[0] ?? null;
+    // 多响时赢家不止一位、轮空只有一个名额：放炮者下一局轮空
+    st.nextSittingOut = seats.length > 1 && from !== null ? from : (seats[0] ?? -1);
     st.phase = "over";
     st.turn = -1;
     st.pending = null;
     st.turnDeadline = 0;
-    const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠胡" : "点炮胡";
-    this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、")}）`);
     return { ok: true };
   }
 
@@ -538,6 +558,7 @@ class KawuxingEngine implements GameEngine {
       wallRemaining: st.wall.length,
       lastDiscard: st.lastDiscard,
       lastWin: st.lastWin,
+      lastWins: st.lastWins ?? (st.lastWin ? [st.lastWin] : []),
       pendingDeadline: st.pending ? st.pending.deadline : null,
       turnDeadline:
         st.phase === "playing" && !st.pending && st.turn >= 0 && st.turnDeadline > 0
