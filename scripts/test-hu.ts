@@ -17,15 +17,30 @@ function eq(name: string, got: unknown, want: unknown) {
   }
 }
 
-// --- canHu：4 面子 + 将（必须五筒/五条） ---
+// --- canHu：4 面子 + 将（任意一对） / 七对 ---
 eq(
   "平胡（将=五筒，顺子+刻子混合）",
   canHu(["d1", "d1", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "d5", "d5"], 0),
   true
 );
 eq(
-  "将=二筒 → 不胡",
+  "将=二筒 → 可胡（任意对作将）",
   canHu(["d1", "d1", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "d2", "d2"], 0),
+  true
+);
+eq(
+  "将=白板 → 可胡",
+  canHu(["d1", "d2", "d3", "d4", "d5", "d6", "b1", "b2", "b3", "b7", "b8", "b9", "z3", "z3"], 0),
+  true
+);
+eq(
+  "七对可胡",
+  canHu(["d1", "d1", "d3", "d3", "d5", "d5", "b2", "b2", "b7", "b7", "z1", "z1", "z3", "z3"], 0),
+  true
+);
+eq(
+  "七对有副露 → 不胡",
+  canHu(["d1", "d1", "d3", "d3", "d5", "d5", "b2", "b2", "b7", "b7", "z1", "z1"], 1),
   false
 );
 eq(
@@ -49,7 +64,7 @@ eq(
   false
 );
 eq(
-  "无五作将（对子是字牌）→ 不胡",
+  "无对子作将 → 不胡",
   canHu(["z1", "z1", "z1", "z2", "z2", "z2", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"], 0),
   false
 );
@@ -90,6 +105,40 @@ eq(
     { gangKai: false, qianggang: false }
   ).includes("清一色"),
   false
+);
+
+// --- 卡五星 / 七对番型 ---
+eq(
+  "卡五星：胡 d5 夹在 4-5-6 中间",
+  huFans(
+    ["d4", "d5", "d6", "d1", "d1", "d1", "b2", "b3", "b4", "b7", "b8", "b9", "z2", "z2"],
+    0, [], { gangKai: false, qianggang: false, winTile: "d5" }
+  ).includes("卡五星"),
+  true
+);
+eq(
+  "胡 d5 但不在 4-5-6 中间 → 无卡五星",
+  huFans(
+    ["d5", "d5", "d5", "d1", "d1", "d1", "b2", "b3", "b4", "b7", "b8", "b9", "z2", "z2"],
+    0, [], { gangKai: false, qianggang: false, winTile: "d5" }
+  ).includes("卡五星"),
+  false
+);
+eq(
+  "七对番",
+  huFans(
+    ["d1", "d1", "d3", "d3", "d5", "d5", "b2", "b2", "b7", "b7", "z1", "z1", "z3", "z3"],
+    0, [], { gangKai: false, qianggang: false }
+  ).includes("七对"),
+  true
+);
+eq(
+  "龙七对番（含四张同牌）",
+  huFans(
+    ["d1", "d1", "d1", "d1", "d3", "d3", "b2", "b2", "b7", "b7", "z1", "z1", "z3", "z3"],
+    0, [], { gangKai: false, qianggang: false }
+  ).includes("龙七对"),
+  true
 );
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

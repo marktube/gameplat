@@ -1,5 +1,6 @@
-// 胡牌判定：4 面子 + 1 对将，且将必须是五筒(d5)或五条(b5)——"卡五星"核心规则
+// 胡牌判定：4 面子 + 1 对将（任意一对作将），或七对（无副露时）
 // 面子 = 刻子（任意花色）或顺子（仅筒/条）；字牌(中发白)只能成刻
+// "卡五星"是番型：胡到的 5筒/5条 卡在 4-5-6 顺子中间，×2
 import type { Tile } from "./tiles.ts";
 import { allTiles } from "./tiles.ts";
 
@@ -66,7 +67,7 @@ function tryWithPair(hand: Tile[], meldsDone: number, allowChi: boolean): boolea
   if (need < 0) return false;
   const c = countsOf(hand);
   const memo = new Map<string, boolean>();
-  for (const p of ["d5", "b5"] as const) {
+  for (const p of Object.keys(c)) {
     if ((c[p] ?? 0) >= 2) {
       set(c, p, -2);
       const ok = decompose(c, need, allowChi, memo);
@@ -77,9 +78,38 @@ function tryWithPair(hand: Tile[], meldsDone: number, allowChi: boolean): boolea
   return false;
 }
 
+/** 七对判定：无副露、14 张全是对子（4 张同牌算两对，即龙七对） */
+export function qiduiKind(hand: Tile[], meldsDone: number): "七对" | "龙七对" | null {
+  if (meldsDone !== 0 || hand.length !== 14) return null;
+  const c = countsOf(hand);
+  let pairs = 0;
+  let quad = false;
+  for (const t of Object.keys(c)) {
+    if (c[t] === 2) pairs += 1;
+    else if (c[t] === 4) { pairs += 2; quad = true; }
+    else return null;
+  }
+  if (pairs !== 7) return null;
+  return quad ? "龙七对" : "七对";
+}
+
 /** 是否胡牌（hidden 手牌 + 已完成面子数） */
 export function canHu(hand: Tile[], meldsDone: number): boolean {
-  return tryWithPair(hand, meldsDone, true);
+  return tryWithPair(hand, meldsDone, true) || qiduiKind(hand, meldsDone) !== null;
+}
+
+/** 卡五星：胡到的牌是 5筒/5条，且在手牌中组成 4-5-6 夹五顺子 */
+export function isKawuxing(hand: Tile[], meldsDone: number, winTile: Tile): boolean {
+  if (winTile !== "d5" && winTile !== "b5") return false;
+  const suit = winTile[0];
+  const rest = [...hand];
+  for (const t of [`${suit}4`, winTile, `${suit}6`]) {
+    const i = rest.indexOf(t as Tile);
+    if (i < 0) return false;
+    rest.splice(i, 1);
+  }
+  // 余牌须能拆成剩余面子 + 将（meldsDone+1 使七对不参与）
+  return tryWithPair(rest, meldsDone + 1, true);
 }
 
 /** 碰碰胡判定：全部面子为刻子 */
@@ -105,15 +135,24 @@ export function countTile(hand: Tile[], t: Tile): number {
   return n;
 }
 
-/** 番型判定（原版基础番）：平胡 / 碰碰胡 / 清一色 / 大三元 / 杠上开花 / 抢杠胡 */
+/** 番型判定：平胡 / 碰碰胡 / 七对 / 龙七对 / 卡五星 / 清一色 / 大三元 / 杠上开花 / 抢杠胡 / 杠上炮 / 明牌 */
 export function huFans(
   hand: Tile[],
   meldsDone: number,
   exposedTiles: Tile[],
-  flags: { gangKai: boolean; qianggang: boolean }
+  flags: {
+    gangKai: boolean;
+    qianggang: boolean;
+    gangPao?: boolean;
+    winTile?: Tile;
+    liang?: boolean;
+  }
 ): string[] {
   const fans = ["平胡"];
-  if (allPungHu(hand, meldsDone)) fans.push("碰碰胡");
+  const qd = qiduiKind(hand, meldsDone);
+  if (qd) fans.push(qd);
+  else if (allPungHu(hand, meldsDone)) fans.push("碰碰胡");
+  if (!qd && flags.winTile && isKawuxing(hand, meldsDone, flags.winTile)) fans.push("卡五星");
   const every = [...hand, ...exposedTiles];
   if (every.length > 0) {
     const suits = new Set(every.map((t) => t[0]));
@@ -123,5 +162,7 @@ export function huFans(
   if ((c["z1"] ?? 0) >= 3 && (c["z2"] ?? 0) >= 3 && (c["z3"] ?? 0) >= 3) fans.push("大三元");
   if (flags.gangKai) fans.push("杠上开花");
   if (flags.qianggang) fans.push("抢杠胡");
+  if (flags.gangPao) fans.push("杠上炮");
+  if (flags.liang) fans.push("明牌");
   return fans;
 }

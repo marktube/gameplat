@@ -10,6 +10,7 @@ let reconnectTimer = null;
 let reconnectDelay = 1500;
 let pingTimer = null;
 let stopReconnect = false;
+let liangMode = false; // 明牌选牌模式
 
 const SUIT_CLASS = { d: "td", b: "tb", z: "tz" };
 
@@ -277,6 +278,12 @@ function renderAiBtns() {
   el.appendChild(tip);
 }
 
+// 庄家本人开局 vs 非庄家代开（庄家 AI/离线）
+function startBtnText(base) {
+  const r = roomInfo || {};
+  return mySeat === r.nextDealer ? `${base}（庄家）` : "代开牌局";
+}
+
 function seatName(seats, i) {
   return (seats && seats[i]) || `座位${i + 1}`;
 }
@@ -312,15 +319,17 @@ function renderLobby(m) {
     hint.textContent = `等待玩家加入（${count}/4，四人房间，三人即可开局）…`;
   } else if (canIStart()) {
     btn.classList.remove("hidden");
-    btn.textContent = "开始牌局（庄家）";
-    hint.textContent = count === 4
-      ? `四人齐，三人上场，${seatName(m.seats, r.nextSittingOut)} 本局轮空`
-      : "三人齐，可开局；再来一位则四人轮空";
+    btn.textContent = startBtnText("开始牌局");
+    hint.textContent = `下一局庄家：${seatName(m.seats, r.nextDealer)}` +
+      (mySeat !== r.nextDealer ? "（庄家未在线，你可代开）" : "") + "；" +
+      (count === 4
+        ? `四人齐，三人上场，${seatName(m.seats, r.nextSittingOut)} 本局轮空`
+        : "三人齐，可开局；再来一位则四人轮空");
   } else {
     btn.classList.add("hidden");
     hint.textContent = mySeat === r.nextSittingOut
-      ? `本局你轮空，等庄家 ${seatName(m.seats, r.nextDealer)} 开局后观战`
-      : `等待庄家 ${seatName(m.seats, r.nextDealer)} 开局…`;
+      ? `本局你轮空，下一局庄家 ${seatName(m.seats, r.nextDealer)}，等他开局后观战`
+      : `下一局庄家：${seatName(m.seats, r.nextDealer)}，等待他开局…`;
   }
 }
 
@@ -338,6 +347,7 @@ function render() {
     const d = document.createElement("div");
     const badges = [];
     if (p.seat === v.dealer) badges.push("庄");
+    if (p.liang) badges.push("明");
     if (p.sittingOut) badges.push("轮空");
     if (p.seat === mySeat) badges.push("我");
     if (p.active && v.phase === "playing") badges.push(`${p.handCount} 张`);
@@ -369,6 +379,25 @@ function render() {
   });
   if (!anyMeld) ml.innerHTML = `<div class="dimrow">暂无碰 / 杠</div>`;
 
+  const rw = $("#revealedWrap");
+  const rv = $("#revealed");
+  if (rw && rv) {
+    rv.innerHTML = "";
+    let anyLiang = false;
+    v.players.forEach((p) => {
+      if (!p.liang) return;
+      anyLiang = true;
+      const d = document.createElement("div");
+      d.className = "meldrow";
+      d.innerHTML = `<span class="pname">${escapeHtml(p.name || "")} 明</span>` +
+        (p.revealedHand || []).map(makeMini).join("") +
+        (p.revealedTing && p.revealedTing.length
+          ? `<span class="dim ting">听 ${p.revealedTing.map(makeMini).join("")}</span>` : "");
+      rv.appendChild(d);
+    });
+    rw.classList.toggle("hidden", !anyLiang);
+  }
+
   const dl = $("#discards");
   dl.innerHTML = "";
   v.discards.forEach((pile, i) => {
@@ -391,9 +420,17 @@ function renderHand(v) {
   const h = $("#hand");
   h.innerHTML = "";
   selectedEl = null;
+  const canLiang = (v.selfOptions && v.selfOptions.canLiangTiles) || [];
   const addHandTile = (t, cls) => {
     const b = makeTile(t, cls);
+    if (liangMode && canLiang.includes(t)) b.classList.add("liangable");
     b.onclick = () => {
+      if (liangMode) {
+        if (!canLiang.includes(t)) { setStatus("打出这张后没听牌，不能明牌"); return; }
+        liangMode = false;
+        send({ t: "act", type: "liang", tile: t });
+        return;
+      }
       if (selectedEl === b) {
         selectedEl = null;
         send({ t: "act", type: "discard", tile: t });
@@ -416,6 +453,11 @@ function renderHand(v) {
 }
 
 function renderActions() {
+  // 明牌模式只在自己回合且仍可明牌时有效（杠/胡/跨局后自动退出，防软锁死）
+  if (!view || view.phase !== "playing" || view.turn !== mySeat ||
+      !(view.selfOptions && view.selfOptions.canLiangTiles && view.selfOptions.canLiangTiles.length)) {
+    liangMode = false;
+  }
   const a = $("#actions");
   a.innerHTML = "";
   const ov = $("#claimOverlay");
@@ -440,13 +482,18 @@ function renderActions() {
       if (canIStart()) {
         const b = document.createElement("button");
         b.className = "primary";
-        b.textContent = "再来一局（庄家）";
+        b.textContent = startBtnText("再来一局");
         b.onclick = () => send({ t: "start" });
         a.appendChild(b);
+        const tip = document.createElement("span");
+        tip.className = "dim";
+        tip.textContent = `下一局庄家：${seatName(seats, r.nextDealer)}` +
+          (mySeat !== r.nextDealer ? "（庄家未在线，你可代开）" : "");
+        a.appendChild(tip);
       } else if (mySeat === r.nextSittingOut) {
-        a.innerHTML += `<span class="dim">下一局你轮空，等庄家 ${escapeHtml(seatName(seats, r.nextDealer))} 开局</span>`;
+        a.innerHTML += `<span class="dim">下一局你轮空，庄家 ${escapeHtml(seatName(seats, r.nextDealer))}，等他开局</span>`;
       } else {
-        a.innerHTML += `<span class="dim">等待庄家 ${escapeHtml(seatName(seats, r.nextDealer))} 开局…</span>`;
+        a.innerHTML += `<span class="dim">下一局庄家：${escapeHtml(seatName(seats, r.nextDealer))}，等待他开局…</span>`;
       }
     }
     return;
@@ -488,9 +535,21 @@ function renderActions() {
   ov.classList.add("hidden");
 
   if (view.turn === mySeat) {
-    a.innerHTML = `<span class="dim">轮到你，点选一张牌再点一次打出 ${cdSpan(view.turnDeadline)}</span>` +
+    const so0 = view.selfOptions;
+    a.innerHTML = `<span class="dim">${liangMode
+      ? "明牌：点选一张高亮的牌打出并亮倒（公开手牌，胡牌 ×2）"
+      : so0 && so0.liang
+        ? "已明牌，只能打刚摸的牌"
+        : "轮到你，点选一张牌再点一次打出"} ${cdSpan(view.turnDeadline)}</span>` +
       (view.afterGang ? `<span class="dim">（杠后）</span>` : "");
     const so = view.selfOptions;
+    if (so && so.canLiangTiles && so.canLiangTiles.length) {
+      const b = document.createElement("button");
+      b.className = liangMode ? "primary" : "";
+      b.textContent = liangMode ? "取消明牌" : "🔆 明牌";
+      b.onclick = () => { liangMode = !liangMode; render(); };
+      a.appendChild(b);
+    }
     if (so) {
       if (so.canHu) {
         const b = document.createElement("button");
@@ -524,6 +583,7 @@ function renderActions() {
     return;
   }
 
+  liangMode = false;
   if (view.pending) {
     a.innerHTML = `<span class="dim">等待其他人响应 ${cdSpan(view.pending.deadlineMs)}</span>`;
   } else {

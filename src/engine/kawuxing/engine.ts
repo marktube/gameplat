@@ -2,9 +2,12 @@
 // - 四人房间、三人上场、赢者轮空（RoomDO 决定每局 active 座位；只有三人时全员上场）
 // - 筒/条/中发白共 84 张，起手 13 张，庄家多摸 1 张
 // - 可碰可杠（明杠/暗杠/补杠），不能吃
-// - 胡牌 = 4 面子 + 将，将必须为五筒或五条
+// - 胡牌 = 4 面子 + 将（任意一对）或七对；卡五星 = 胡 5 卡在 4-5-6 中间 ×2
+// - 点炮资格：平胡未明牌不能点炮胡（自己/点炮者明牌、倍率≥2、抢杠、杠上炮除外）；自摸平胡可以
+// - 明牌（亮倒）：出牌回合宣告并打出一张（打出后须听牌），公开手牌+听口，
+//   之后只能打刚摸的牌、不能碰杠；赢家明牌 ×2，明牌者赔付 ×2，流局赔每家底分
 // - 计分：自摸两家各付，点炮/抢杠放铳者付双；杠即时计分
-// - 番型：平胡 / 碰碰胡 / 清一色 / 大三元 / 杠上开花 / 抢杠胡（连乘，见 KW_CONFIG.fans）
+// - 番型连乘，见 KW_CONFIG.fans
 // - 口口爽等地方加番规则未实现，可在 KW_CONFIG 扩展
 import { buildWall, shuffle, tileLabel, type Tile } from "./tiles.ts";
 import { canHu, huFans, tingTiles, countTile } from "./hu.ts";
@@ -27,7 +30,7 @@ export const KW_CONFIG = {
     gang: { ming: 1, an: 2, bu: 1 },
   },
   /** 番型倍率（连乘） */
-  fans: { 平胡: 1, 碰碰胡: 2, 清一色: 2, 大三元: 4, 杠上开花: 2, 抢杠胡: 2 } as Record<string, number>,
+  fans: { 平胡: 1, 碰碰胡: 2, 七对: 4, 龙七对: 8, 卡五星: 2, 清一色: 2, 大三元: 4, 杠上开花: 2, 抢杠胡: 2, 杠上炮: 2, 明牌: 2 } as Record<string, number>,
 };
 
 type Meld = {
@@ -42,6 +45,8 @@ type Pending = {
   tile: Tile;
   from: number;
   kind: "discard" | "bugang";
+  /** 出牌者刚杠后摸牌打出（杠上炮：平胡也可胡，番 ×2） */
+  gangPao?: boolean;
   awaiting: number[];
   claimed: Record<number, "hu" | "peng" | "gang" | null>;
   deadline: number;
@@ -75,6 +80,8 @@ interface KWState {
   /** 本轮出牌截止时间（毫秒 epoch），0 = 无 */
   turnDeadline: number;
   lastDiscard: { seat: number; tile: Tile } | null;
+  /** 每座位是否已明牌（亮倒） */
+  liang: boolean[];
   pending: Pending | null;
   points: number[];
   lastWin: WinInfo | null;
@@ -123,6 +130,7 @@ class KawuxingEngine implements GameEngine {
       afterGang: false,
       turnDeadline: 0,
       lastDiscard: null,
+      liang: Array.from({ length: seatCount }, () => false),
       pending: null,
       points: Array.from({ length: seatCount }, (_, i) => init.points[i] ?? 0),
       lastWin: null,
@@ -160,6 +168,7 @@ class KawuxingEngine implements GameEngine {
     st.melds = [];
     st.discards = this.names.map(() => []);
     st.lastDiscard = null;
+    st.liang = this.names.map(() => false);
     st.pending = null;
     st.afterGang = false;
     st.lastWin = null;
@@ -195,6 +204,16 @@ class KawuxingEngine implements GameEngine {
     st.pending = null;
     st.turn = -1;
     st.turnDeadline = 0;
+    // 流局：明牌者赔每家底分
+    for (const s of st.active) {
+      if (!st.liang[s]) continue;
+      for (const o of st.active) {
+        if (o === s) continue;
+        st.points[s] -= KW_CONFIG.scoring.base;
+        st.points[o] += KW_CONFIG.scoring.base;
+      }
+      this.logEvent(`流局明牌赔付：${this.nameOf(s)} 赔每家 ${KW_CONFIG.scoring.base} 分`);
+    }
     this.logEvent("荒庄（牌墙已尽），流局");
   }
 
@@ -231,18 +250,37 @@ class KawuxingEngine implements GameEngine {
     }
     if (st.pending) return { ok: false, error: "等待碰/杠/胡响应中" };
 
-    if (act.type === "discard") {
+    if (act.type === "discard" || act.type === "liang") {
       if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
       const t = act.tile as Tile;
-      const i = st.hands[seat].indexOf(t);
+      // 明牌后打刚摸的牌：同值牌可能多张，按最后一张（刚摸）定位
+      const i = act.type === "discard" && st.liang[seat]
+        ? st.hands[seat].lastIndexOf(t)
+        : st.hands[seat].indexOf(t);
       if (i < 0) return { ok: false, error: "你没有这张牌" };
+      if (act.type === "liang") {
+        if (st.liang[seat]) return { ok: false, error: "已经明牌了" };
+        const rest = [...st.hands[seat]];
+        rest.splice(i, 1);
+        if (tingTiles(rest, this.meldsOf(seat).length).length === 0) {
+          return { ok: false, error: "打出这张后没有听牌，不能明牌" };
+        }
+        st.liang[seat] = true;
+        this.logEvent(`🔆 ${this.nameOf(seat)} 明牌（亮倒）！`);
+      } else if (st.liang[seat]) {
+        // 明牌后只能打刚摸的牌（手牌最后一张）
+        if (!st.drew || i !== st.hands[seat].length - 1) {
+          return { ok: false, error: "明牌后只能打刚摸的牌" };
+        }
+      }
+      const gangPao = st.afterGang;
       st.hands[seat].splice(i, 1);
       st.discards[seat].push(t);
       st.lastDiscard = { seat, tile: t };
       st.drew = false;
       st.afterGang = false;
       this.logEvent(`${this.nameOf(seat)} 打出 ${tileLabel(t)}`);
-      return this.afterDiscard(seat, t);
+      return this.afterDiscard(seat, t, gangPao);
     }
 
     if (act.type === "hu") {
@@ -255,6 +293,7 @@ class KawuxingEngine implements GameEngine {
 
     if (act.type === "angang") {
       if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      if (st.liang[seat]) return { ok: false, error: "明牌后不能杠" };
       const t = act.tile as Tile;
       if (countTile(st.hands[seat], t) < 4) return { ok: false, error: "暗杠需要手里有 4 张同牌" };
       return this.doAngang(seat, t);
@@ -262,6 +301,7 @@ class KawuxingEngine implements GameEngine {
 
     if (act.type === "bugang") {
       if (seat !== st.turn) return { ok: false, error: "还没轮到你" };
+      if (st.liang[seat]) return { ok: false, error: "明牌后不能杠" };
       const t = act.tile as Tile;
       const meld = st.melds.find((m) => m.seat === seat && m.type === "peng" && m.tiles[0] === t);
       if (!meld) return { ok: false, error: "没有对应的碰牌可补杠" };
@@ -274,14 +314,14 @@ class KawuxingEngine implements GameEngine {
 
   // ---------- 出牌与响应 ----------
 
-  afterDiscard(from: number, tile: Tile): ActionResult {
+  afterDiscard(from: number, tile: Tile, gangPao = false): ActionResult {
     const st = this.st;
     const awaiting: number[] = [];
     // claimed 只在玩家真正响应后才有键（键存在 = 已响应，值为 null = 选了过）
     const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
     for (const s of st.active) {
       if (s === from) continue;
-      const opts = this.claimOptions(s, tile, "discard");
+      const opts = this.claimOptions(s, tile, "discard", from, gangPao);
       if (opts.length > 0) {
         awaiting.push(s);
       }
@@ -295,6 +335,7 @@ class KawuxingEngine implements GameEngine {
       tile,
       from,
       kind: "discard",
+      gangPao,
       awaiting,
       claimed,
       deadline: Date.now() + KW_CONFIG.claimTimeoutMs,
@@ -304,16 +345,52 @@ class KawuxingEngine implements GameEngine {
     return { ok: true };
   }
 
-  /** seat 对 tile 的可用响应（碰/杠/胡） */
-  claimOptions(seat: number, tile: Tile, kind: "discard" | "bugang"): string[] {
+  /**
+   * 点炮/抢杠胡资格（claimOptions、AI、onClaim 共用）：
+   * 牌型成立且（抢杠 / 杠上炮 / 自己或点炮者已明牌 / 总倍率 ≥2）才可胡；
+   * 平胡未明牌不能点炮胡。
+   */
+  canClaimHu(
+    seat: number,
+    tile: Tile,
+    kind: "discard" | "bugang",
+    from: number,
+    gangPao = false
+  ): boolean {
+    const st = this.st;
+    const melds = this.meldsOf(seat);
+    const hand = [...st.hands[seat], tile];
+    if (!canHu(hand, melds.length)) return false;
+    if (kind === "bugang" || gangPao) return true;
+    if (st.liang[seat] || st.liang[from]) return true;
+    const fans = huFans(hand, melds.length, melds.flatMap((m) => m.tiles), {
+      gangKai: false,
+      qianggang: false,
+      winTile: tile,
+    });
+    let mul = 1;
+    for (const f of fans) mul *= KW_CONFIG.fans[f] ?? 1;
+    return mul >= 2;
+  }
+
+  /** seat 对 tile 的可用响应（碰/杠/胡）；明牌后不能碰杠 */
+  claimOptions(
+    seat: number,
+    tile: Tile,
+    kind: "discard" | "bugang",
+    from = -1,
+    gangPao = false
+  ): string[] {
     const st = this.st;
     if (kind === "bugang") {
-      return canHu([...st.hands[seat], tile], this.meldsOf(seat).length) ? ["hu"] : [];
+      return this.canClaimHu(seat, tile, kind, from) ? ["hu"] : [];
     }
     const opts: string[] = [];
-    if (canHu([...st.hands[seat], tile], this.meldsOf(seat).length)) opts.push("hu");
-    if (countTile(st.hands[seat], tile) >= 3) opts.push("gang");
-    else if (countTile(st.hands[seat], tile) >= 2) opts.push("peng");
+    if (this.canClaimHu(seat, tile, kind, from, gangPao)) opts.push("hu");
+    if (!st.liang[seat]) {
+      if (countTile(st.hands[seat], tile) >= 3) opts.push("gang");
+      else if (countTile(st.hands[seat], tile) >= 2) opts.push("peng");
+    }
     return opts;
   }
 
@@ -324,7 +401,7 @@ class KawuxingEngine implements GameEngine {
     if (!p.awaiting.includes(seat)) return { ok: false, error: "你不在响应列表中" };
     if (seat in p.claimed) return { ok: false, error: "已经响应过了" };
     // 校验响应合法性：防伪造消息假胡/假杠改分
-    if (choice !== null && !this.claimOptions(seat, p.tile, p.kind).includes(choice)) {
+    if (choice !== null && !this.claimOptions(seat, p.tile, p.kind, p.from, !!p.gangPao).includes(choice)) {
       return { ok: false, error: "你不能这样响应这张牌" };
     }
     p.claimed[seat] = choice;
@@ -340,7 +417,7 @@ class KawuxingEngine implements GameEngine {
     // 胡 > 杠 > 碰；一炮多响：能胡的都胡（抢杠同理）
     const huSeats = p.awaiting.filter((s) => p.claimed[s] === "hu");
     if (huSeats.length > 0) {
-      return this.winMulti(huSeats, p.kind === "bugang" ? "qianggang" : "dianpao", p.from, p.tile);
+      return this.winMulti(huSeats, p.kind === "bugang" ? "qianggang" : "dianpao", p.from, p.tile, !!p.gangPao);
     }
     if (p.kind === "bugang") {
       this.completeBugang(p.from, p.tile);
@@ -408,7 +485,7 @@ class KawuxingEngine implements GameEngine {
     const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
     for (const s of st.active) {
       if (s === seat) continue;
-      if (canHu([...st.hands[s], tile], this.meldsOf(s).length)) {
+      if (this.canClaimHu(s, tile, "bugang", seat)) {
         awaiting.push(s);
       }
     }
@@ -465,7 +542,7 @@ class KawuxingEngine implements GameEngine {
   }
 
   /** 一炮多响：多位赢家各按自己的番数结算，放炮者逐家赔付 */
-  winMulti(seats: number[], by: "zimo" | "dianpao" | "qianggang", from: number | null, tile: Tile): ActionResult {
+  winMulti(seats: number[], by: "zimo" | "dianpao" | "qianggang", from: number | null, tile: Tile, gangPao = false): ActionResult {
     const st = this.st;
     const wins: WinInfo[] = [];
     for (const seat of seats) {
@@ -474,6 +551,9 @@ class KawuxingEngine implements GameEngine {
       const fans = huFans(hand, melds.length, melds.flatMap((m) => m.tiles), {
         gangKai: by === "zimo" && st.afterGang,
         qianggang: by === "qianggang",
+        gangPao: by === "dianpao" && gangPao,
+        winTile: tile,
+        liang: !!st.liang[seat],
       });
       let unit = KW_CONFIG.scoring.base;
       for (const f of fans) unit *= KW_CONFIG.fans[f] ?? 1;
@@ -481,13 +561,17 @@ class KawuxingEngine implements GameEngine {
       if (by === "zimo") {
         for (const s of st.active) {
           if (s === seat) continue;
-          delta[s] -= unit * KW_CONFIG.scoring.zimoMul;
-          delta[seat] += unit * KW_CONFIG.scoring.zimoMul;
+          // 明牌者被自摸时其赔付 ×2
+          const amt = unit * KW_CONFIG.scoring.zimoMul * (st.liang[s] ? 2 : 1);
+          delta[s] -= amt;
+          delta[seat] += amt;
         }
       } else {
         const payer = from as number;
-        delta[payer] -= unit * KW_CONFIG.scoring.dianpaoMul;
-        delta[seat] += unit * KW_CONFIG.scoring.dianpaoMul;
+        // 明牌者点炮时其赔付 ×2（赢家明牌已计入 unit 的明牌番）
+        const amt = unit * KW_CONFIG.scoring.dianpaoMul * (st.liang[payer] ? 2 : 1);
+        delta[payer] -= amt;
+        delta[seat] += amt;
       }
       for (let s = 0; s < this.names.length; s++) st.points[s] += delta[s];
       wins.push({ seat, by, from, tile, fans, unit, delta });
@@ -521,6 +605,7 @@ class KawuxingEngine implements GameEngine {
       const hand = st.hands[seat];
       const t = hand[hand.length - 1];
       if (!t) return false;
+      const gangPao = st.afterGang;
       hand.splice(hand.length - 1, 1);
       st.discards[seat].push(t);
       st.lastDiscard = { seat, tile: t };
@@ -528,7 +613,7 @@ class KawuxingEngine implements GameEngine {
       st.afterGang = false;
       st.turnDeadline = 0;
       this.logEvent(`${this.nameOf(seat)} 超时，自动打出 ${tileLabel(t)}`);
-      this.afterDiscard(seat, t);
+      this.afterDiscard(seat, t, gangPao);
       return true;
     }
     return false;
@@ -562,6 +647,14 @@ class KawuxingEngine implements GameEngine {
         sittingOut: n !== null && !st.active.includes(i),
         handCount: st.hands[i]?.length ?? 0,
         melds: this.meldsOf(i).map((m) => this.maskMeld(m, seat)),
+        liang: !!st.liang?.[i],
+        // 明牌后整手暗牌 + 听口公开给所有人
+        ...(st.liang?.[i]
+          ? {
+              revealedHand: sortHand(st.hands[i] ?? []),
+              revealedTing: tingTiles(st.hands[i] ?? [], this.meldsOf(i).length),
+            }
+          : {}),
       })),
       wallRemaining: st.wall.length,
       lastDiscard: st.lastDiscard,
@@ -587,18 +680,31 @@ class KawuxingEngine implements GameEngine {
     }
     let myOptions: string[] = [];
     if (st.pending && st.pending.awaiting.includes(seat) && !(seat in st.pending.claimed)) {
-      myOptions = this.claimOptions(seat, st.pending.tile, st.pending.kind);
+      myOptions = this.claimOptions(seat, st.pending.tile, st.pending.kind, st.pending.from, !!st.pending.gangPao);
     }
     const selfOptions =
       st.phase === "playing" && st.turn === seat && !st.pending
         ? {
             canHu: st.drew && canHu(hand, myMelds.length),
-            angang: [...new Set(hand)].filter((t) => countTile(hand, t) >= 4),
-            bugang: [...new Set(hand)].filter(
-              (t) =>
-                countTile(hand, t) >= 1 &&
-                myMelds.some((m) => m.type === "peng" && m.tiles[0] === t)
-            ),
+            liang: !!st.liang[seat],
+            // 可明牌打出的牌：打出后听牌（已明牌则为空）
+            canLiangTiles: st.liang[seat]
+              ? []
+              : [...new Set(hand)].filter((t) => {
+                  const rest = [...hand];
+                  rest.splice(rest.indexOf(t), 1);
+                  return tingTiles(rest, myMelds.length).length > 0;
+                }),
+            angang: st.liang[seat]
+              ? []
+              : [...new Set(hand)].filter((t) => countTile(hand, t) >= 4),
+            bugang: st.liang[seat]
+              ? []
+              : [...new Set(hand)].filter(
+                  (t) =>
+                    countTile(hand, t) >= 1 &&
+                    myMelds.some((m) => m.type === "peng" && m.tiles[0] === t)
+                ),
           }
         : null;
     const ting = st.phase === "playing" ? tingTiles(hand, myMelds.length) : [];
@@ -642,6 +748,7 @@ class KawuxingEngine implements GameEngine {
     this.st.hands = pad(this.st.hands, () => []);
     this.st.discards = pad(this.st.discards, () => []);
     this.st.points = pad(this.st.points, () => 0);
+    this.st.liang = pad(this.st.liang, () => false).map(Boolean);
     if (!Array.isArray(this.st.active) || this.st.active.length !== 3) {
       this.st.active = [0, 1, 2];
     }

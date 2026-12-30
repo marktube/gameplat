@@ -317,7 +317,7 @@ function bugangSetup() {
     active: [0, 1, 2], dealer: 1,
   });
   const st: any = (e as any).st;
-  const tingD9 = ["d1", "d1", "d1", "b1", "b2", "b3", "b7", "b8", "b9", "d7", "d8", "d5", "d5"];
+  const tingD9 = ["d1", "d1", "d1", "b1", "b1", "b1", "b7", "b7", "b7", "d9", "d9", "d5", "d5"]; // 碰碰胡听 d9（平胡未明牌不能点炮）
   st.hands[0] = [...tingD9];
   st.hands[2] = [...tingD9];
   st.hands[1] = ["d9", "z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
@@ -360,6 +360,156 @@ function bugangSetup() {
     console.log("✓ 伪造假胡/假杠被拒，正常碰不受影响");
   } else {
     console.error(`✗ 假胡校验错误 rD=${JSON.stringify(rD)} hu=${JSON.stringify(rFakeHu)} gang=${JSON.stringify(rFakeGang)} peng=${JSON.stringify(rPeng)} points=${JSON.stringify(st.points)}`);
+    process.exit(1);
+  }
+}
+
+
+// 13) 截图回归：5筒将+678筒+888条+白板对（已碰一组），B 打白板
+//     未明牌平胡 → 只有碰、无胡；明牌后 → 可胡
+{
+  const setup = (liang: boolean) => {
+    const e = kawuxingFactory.create({
+      names: ["我", "B", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 1,
+    });
+    const st: any = (e as any).st;
+    st.melds = [{ seat: 0, type: "peng", kind: null, from: 1, tiles: ["b3", "b3", "b3"] }];
+    st.hands[0] = ["d5", "d5", "d6", "d7", "d8", "b8", "b8", "b8", "z3", "z3"];
+    st.hands[1] = ["z3", "d1", "d2", "d3", "b1", "b2", "b4", "b6", "b9", "d9", "z1", "z2", "d4", "b5"];
+    st.hands[2] = ["z1", "z1", "z1", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z2"];
+    st.liang = [liang, false, false];
+    st.turn = 1; st.drew = true; st.pending = null;
+    return { e, st };
+  };
+  const a = setup(false);
+  const rD = a.e.action(1, { type: "discard", tile: "z3" });
+  const optsA = (a.e.view(0) as any).pending?.myOptions ?? [];
+  const rFake = a.e.action(0, { type: "claim", choice: "hu" });
+  if (rD.ok && optsA.includes("peng") && !optsA.includes("hu") && !rFake.ok) {
+    console.log("✓ 截图场景：未明牌平胡点炮只有碰、无胡，伪造胡被拒");
+  } else {
+    console.error(`✗ 截图场景错误 opts=${JSON.stringify(optsA)} fake=${JSON.stringify(rFake)}`);
+    process.exit(1);
+  }
+  const b = setup(true);
+  b.e.action(1, { type: "discard", tile: "z3" });
+  const optsB = (b.e.view(0) as any).pending?.myOptions ?? [];
+  const rHu = b.e.action(0, { type: "claim", choice: "hu" });
+  // 明牌平胡点炮：unit=平胡1×明牌2=2，点炮付双 → +4/-4
+  if (optsB.includes("hu") && !optsB.includes("peng") && rHu.ok &&
+      b.st.phase === "over" && b.st.points[0] === 4 && b.st.points[1] === -4) {
+    console.log("✓ 明牌后平胡可点炮胡且 ×2 结算，明牌后无碰选项");
+  } else {
+    console.error(`✗ 明牌胡错误 opts=${JSON.stringify(optsB)} rHu=${JSON.stringify(rHu)} points=${JSON.stringify(b.st.points)}`);
+    process.exit(1);
+  }
+}
+
+// 14) 明牌宣告：打出后听牌才可明牌；公开手牌+听口；之后只能打刚摸的牌
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  // 甲听 d9（碰碰），多一张 z2 可明牌打出；乙丙无法响应 z2
+  st.hands[0] = ["d1", "d1", "d1", "b1", "b1", "b1", "b7", "b7", "b7", "d9", "d9", "d5", "d5", "z2"];
+  st.hands[1] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.melds = []; st.turn = 0; st.drew = true; st.pending = null;
+  const rBad = e.action(0, { type: "liang", tile: "d1" }); // 打 d1 后不听
+  const canTiles = (e.view(0) as any).selfOptions?.canLiangTiles ?? [];
+  const r = e.action(0, { type: "liang", tile: "z2" });
+  const vOther: any = e.view(1);
+  const pub = vOther.players[0];
+  if (!rBad.ok && canTiles.includes("z2") && r.ok && st.liang[0] === true &&
+      pub.liang === true && pub.revealedHand?.length === 13 &&
+      pub.revealedTing?.includes("d9")) {
+    console.log("✓ 明牌校验（不听拒绝）+ 公开手牌与听口");
+  } else {
+    console.error(`✗ 明牌宣告错误 rBad=${JSON.stringify(rBad)} can=${JSON.stringify(canTiles)} r=${JSON.stringify(r)} pub=${JSON.stringify(pub)}`);
+    process.exit(1);
+  }
+  // 轮转回甲：乙丙各打一张无人响应（乙打 z1，丙打 z1；甲明牌不能碰 z1 且无 z1）
+  e.action(1, { type: "discard", tile: st.hands[1][st.hands[1].length - 1] });
+  if (st.pending) e.action(0, { type: "claim", choice: null });
+  if (st.pending) e.action(2, { type: "claim", choice: null });
+  e.action(2, { type: "discard", tile: st.hands[2][st.hands[2].length - 1] });
+  if (st.pending) e.action(0, { type: "claim", choice: null });
+  if (st.pending) e.action(1, { type: "claim", choice: null });
+  const drawn = st.hands[0][st.hands[0].length - 1];
+  const rWrong = st.turn === 0 ? e.action(0, { type: "discard", tile: "d1" }) : { ok: false };
+  const rDrawn = st.turn === 0 ? e.action(0, { type: "discard", tile: drawn }) : { ok: false };
+  if (st.liang[0] && !rWrong.ok && rDrawn.ok) {
+    console.log("✓ 明牌后只能打刚摸的牌");
+  } else {
+    console.error(`✗ 明牌摸打错误 turn=${st.turn} wrong=${JSON.stringify(rWrong)} drawn=${JSON.stringify(rDrawn)} hand=${JSON.stringify(st.hands[0])}`);
+    process.exit(1);
+  }
+}
+
+// 15) 明牌者点炮赔付 ×2 + 流局明牌赔每家底分
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  // 乙碰碰听 d9，甲已明牌打出 d9：unit=2，点炮付双=4，明牌赔付再 ×2 → 8
+  st.hands[1] = ["d1", "d1", "d1", "b1", "b1", "b1", "b7", "b7", "b7", "d9", "d9", "d5", "d5"];
+  st.hands[0] = ["d9", "d2", "d3", "d4", "b2", "b3", "b4", "b6", "b8", "d6", "d7", "d8", "z1", "z2"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.melds = []; st.liang = [true, false, false];
+  st.turn = 0; st.drew = true; st.pending = null;
+  // 甲明牌只能打刚摸的牌：把 d9 放到最后模拟刚摸
+  st.hands[0].push(st.hands[0].shift());
+  e.action(0, { type: "discard", tile: "d9" });
+  const r = e.action(1, { type: "claim", choice: "hu" });
+  if (r.ok && st.points[1] === 8 && st.points[0] === -8) {
+    console.log("✓ 明牌者点炮赔付 ×2");
+  } else {
+    console.error(`✗ 明牌点炮赔付错误 r=${JSON.stringify(r)} points=${JSON.stringify(st.points)}`);
+    process.exit(1);
+  }
+}
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  st.liang = [true, false, false];
+  st.wall = [];
+  e.action(0, { type: "discard", tile: st.hands[0][st.hands[0].length - 1] });
+  // 无人响应时下家摸牌墙尽 → 流局；有人响应则全过后同样流局
+  for (let i = 0; i < 4 && st.pending; i++) {
+    for (const s of [...st.pending.awaiting]) {
+      if (!(s in st.pending.claimed)) e.action(s, { type: "claim", choice: null });
+    }
+  }
+  if (st.phase === "over" && st.points[0] === -2 && st.points[1] === 1 && st.points[2] === 1) {
+    console.log("✓ 流局明牌者赔每家底分");
+  } else {
+    console.error(`✗ 流局赔付错误 phase=${st.phase} points=${JSON.stringify(st.points)}`);
+    process.exit(1);
+  }
+}
+
+// 16) 七对点炮可胡（倍率 ≥2）+ 卡五星点炮可胡
+{
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙"], points: [0, 0, 0], round: 0, active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  st.hands[1] = ["d1", "d1", "d3", "d3", "b2", "b2", "b7", "b7", "z1", "z1", "z3", "z3", "d5"];
+  st.hands[0] = ["d5", "d2", "d4", "d6", "d8", "b3", "b5", "b9", "z2", "d7", "b4", "b6", "b8", "d9"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.melds = []; st.turn = 0; st.drew = true; st.pending = null;
+  e.action(0, { type: "discard", tile: "d5" });
+  const opts = (e.view(1) as any).pending?.myOptions ?? [];
+  const r = e.action(1, { type: "claim", choice: "hu" });
+  // 七对 ×4，点炮付双 → 8
+  if (opts.includes("hu") && r.ok && st.points[1] === 8 && st.lastWin?.fans?.includes("七对")) {
+    console.log("✓ 七对点炮可胡 ×4 结算");
+  } else {
+    console.error(`✗ 七对错误 opts=${JSON.stringify(opts)} r=${JSON.stringify(r)} points=${JSON.stringify(st.points)} fans=${JSON.stringify(st.lastWin?.fans)}`);
     process.exit(1);
   }
 }

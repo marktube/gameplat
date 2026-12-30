@@ -143,3 +143,76 @@ button.tilebtn .tile.mini, .ting .tile.mini, .result .tile.mini { width: 26px; h
 }
 
 .roominput { text-transform: uppercase; }
+
+/* 桌面版三栏：左侧房间号+玩家卡竖排，中间牌桌+操作+手牌，右侧日志竖栏 */
+@media (min-width: 1024px) {
+  body { padding: 20px 28px; }
+  .panel { max-width: 1440px; }
+  #board:not(.hidden) {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr) 320px;
+    grid-template-areas:
+      "topbar table log"
+      "players table log"
+      "players lobby log"
+      "players ai log"
+      "players actions log"
+      "players hand log";
+    column-gap: 16px;
+    align-items: start;
+  }
+  #board .topbar { grid-area: topbar; flex-wrap: wrap; gap: 8px; }
+  #board .players { grid-area: players; grid-template-columns: 1fr; gap: 10px; }
+  #board .lobbyhint { grid-area: lobby; }
+  #board .aibtns { grid-area: ai; }
+  #board .table { grid-area: table; }
+  #board .actions { grid-area: actions; }
+  #board .hand { grid-area: hand; }
+  #board .log {
+    grid-area: log; align-self: stretch;
+    max-height: none; height: 100%; font-size: 13px; line-height: 1.7;
+  }
+  .player { padding: 12px 14px; }
+  .player b { font-size: 16px; }
+  .player span { font-size: 13px; }
+  .tile.mini { width: 38px; height: 52px; }
+  .hand .tile { width: 64px; height: 88px; margin: 4px; }
+  .actions .dim { font-size: 16px; }
+  .table { padding: 16px; min-height: 300px; }
+}
+
+/* 手机横屏三栏（压缩版）：左玩家竖排，中牌桌+手牌，右日志；高度有限纵向压缩 */
+@media (orientation: landscape) and (max-height: 540px) {
+  body { padding: 6px 10px; }
+  .panel { max-width: none; }
+  #board:not(.hidden) {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr) 210px;
+    grid-template-areas:
+      "topbar table log"
+      "players table log"
+      "players lobby log"
+      "players ai log"
+      "players actions log"
+      "players hand log";
+    column-gap: 10px;
+    align-items: start;
+  }
+  #board .topbar { grid-area: topbar; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
+  #board .players { grid-area: players; grid-template-columns: 1fr; gap: 5px; margin-bottom: 0; }
+  #board .lobbyhint { grid-area: lobby; margin-bottom: 2px; min-height: 0; }
+  #board .aibtns { grid-area: ai; }
+  #board .table { grid-area: table; padding: 6px 8px; min-height: 0; }
+  #board .actions { grid-area: actions; min-height: 32px; margin-top: 2px; }
+  #board .hand { grid-area: hand; margin: 4px 0; flex-wrap: nowrap; overflow-x: auto; }
+  #board .log { grid-area: log; align-self: stretch; max-height: none; height: 100%; }
+  .player { padding: 3px 8px; }
+  .tile.mini { width: 26px; height: 36px; }
+  .hand .tile { width: 44px; height: 60px; margin: 2px; flex: none; }
+  .claimbox { padding: 12px 20px; }
+  .claimbtns button { font-size: 17px; padding: 10px 20px; }
+  #claimTitle .tile.mini { width: 36px; height: 50px; }
+}
+
+/* 明牌可选牌高亮 */
+.hand .tile.liangable { outline: 3px solid #2e9e57; outline-offset: 1px; }

@@ -225,7 +225,7 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   const act = r3.aiNextAction();
   assert(act?.seat === 2 && act?.act?.type === "hu", "AI 能自摸时自动胡", act);
   // AI 点炮自动判定：pending 等待 AI 且能胡
-  eng3.st.hands[2] = ["d1","d1","d1","d2","d3","d4","b6","b7","b8","z1","z1","z1","d5"];
+  eng3.st.hands[2] = ["d1","d1","d1","b1","b1","b1","z1","z1","z1","d5","d5","b9","b9"]; // 碰碰听 d5（平胡未明牌不能点炮）
   eng3.st.pending = { tile: "d5", from: 0, kind: "discard", awaiting: [2], claimed: {}, deadline: Date.now() + 10000 };
   const act2 = r3.aiNextAction();
   assert(act2?.act?.type === "claim" && act2?.act?.choice === "hu", "AI 能点炮胡时自动胡", act2);

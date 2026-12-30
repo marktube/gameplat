@@ -491,6 +491,7 @@ export class RoomDO {
     return {
       phase: st.phase, dealer: st.dealer, active: st.active, turn: st.turn,
       hands: st.hands, melds: st.melds, discards: st.discards,
+      liang: Array.isArray(st.liang) ? st.liang : [false, false, false, false],
       wallCount: Array.isArray(st.wall) ? st.wall.length : 0,
       points: st.points,
       pending: st.pending
