@@ -265,4 +265,48 @@ if (
   process.exit(1);
 }
 
+
+// 10) 补杠被抢杠：牌组保持「碰」；无人抢杠才升级补杠
+function bugangSetup() {
+  const e = kawuxingFactory.create({
+    names: ["甲", "乙", "丙", "丁"], points: [0, 0, 0, 0], round: 0,
+    active: [0, 1, 2], dealer: 0,
+  });
+  const st: any = (e as any).st;
+  st.melds = [{ seat: 0, type: "peng", kind: null, from: 1, tiles: ["d9", "d9", "d9"] }];
+  st.hands[0] = ["d9", "d1", "d2", "d3", "b1", "b2", "b3", "b7", "b8", "z2", "z2"];
+  // 乙听 d9（将 d5 已有对，d9 成刻... 用顺子听：d7d8 听 d9 成顺+将d5）
+  st.hands[1] = ["d1", "d1", "d1", "b1", "b2", "b3", "b7", "b8", "b9", "d7", "d8", "d5", "d5"];
+  st.hands[2] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  st.turn = 0; st.drew = true; st.pending = null;
+  return { e, st };
+}
+{
+  const { e, st } = bugangSetup();
+  const r = e.action(0, { type: "bugang", tile: "d9" });
+  const meldDuring = st.melds[0];
+  const rHu = e.action(1, { type: "claim", choice: "hu" });
+  // 丙也可能被等待（听 z1? 将须 d5/b5，丙无五，不听）→ 乙胡后应结算
+  if (r.ok && meldDuring.type === "peng" && st.phase === "over" &&
+      st.melds[0].type === "peng" && st.melds[0].tiles.length === 3 &&
+      st.lastWin?.by === "qianggang") {
+    console.log("✓ 补杠被抢杠后牌组保持碰、抢杠胡结算");
+  } else {
+    console.error(`✗ 抢杠显示错误 r=${JSON.stringify(r)} rHu=${JSON.stringify(rHu)} phase=${st.phase} meld=${JSON.stringify(st.melds[0])} lastWin=${JSON.stringify(st.lastWin)}`);
+    process.exit(1);
+  }
+}
+{
+  const { e, st } = bugangSetup();
+  st.hands[1] = ["z3", "z3", "z3", "b4", "b4", "b4", "d2", "d2", "d2", "b6", "b6", "b6", "z1"];
+  const r = e.action(0, { type: "bugang", tile: "d9" });
+  if (r.ok && st.melds[0].type === "gang" && st.melds[0].kind === "bu" &&
+      st.melds[0].tiles.length === 4 && st.points[0] === 2) {
+    console.log("✓ 无人抢杠时补杠升级并付分");
+  } else {
+    console.error(`✗ 补杠完成错误 r=${JSON.stringify(r)} meld=${JSON.stringify(st.melds[0])} points=${JSON.stringify(st.points)}`);
+    process.exit(1);
+  }
+}
+
 console.log("\n引擎冒烟测试全部通过");

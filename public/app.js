@@ -428,9 +428,9 @@ function renderActions() {
       const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
       a.innerHTML = `<span class="result">${escapeHtml(w.name || "")} ${byText} ` +
         `${makeMini(view.lastWin.tile)}（${escapeHtml(view.lastWin.fans.join("、"))}）` +
-        ` 赢者下一局轮空</span>`;
+        `${r.nextSittingOut >= 0 ? " 赢者下一局轮空" : ""}</span>`;
     } else if (view) {
-      a.innerHTML = `<span class="result">荒庄流局，轮空者不变</span>`;
+      a.innerHTML = `<span class="result">荒庄流局${r.nextSittingOut >= 0 ? "，轮空者不变" : ""}</span>`;
     }
     if (view && mySeat >= 0) {
       if (canIStart()) {
@@ -461,7 +461,7 @@ function renderActions() {
     const fromName = view.players[view.pending.from]
       ? view.players[view.pending.from].name : "";
     $("#claimTitle").innerHTML =
-      `${escapeHtml(fromName || "")} 打出 ${makeMini(view.pending.tile)}`;
+      `${escapeHtml(fromName || "")} ${view.pending.kind === "bugang" ? "补杠" : "打出"} ${makeMini(view.pending.tile)}`;
     const cc = $("#claimCount");
     cc.dataset.deadline = view.pending.deadlineMs;
     cc.textContent = view.pending.waitSec + "s";
@@ -525,6 +525,13 @@ function renderActions() {
   } else {
     const name = view.players[view.turn] ? view.players[view.turn].name : "";
     a.innerHTML = `<span class="dim">等待 ${escapeHtml(name || "")} 出牌 ${cdSpan(view.turnDeadline)}</span>`;
+  }
+  // 听牌提示：等待态（13 张等价）才有听牌数据，自己回合恒为空
+  if (view.ting && view.ting.length) {
+    const s = document.createElement("span");
+    s.className = "dim ting";
+    s.innerHTML = `听 ${view.ting.map(makeMini).join("")}`;
+    a.appendChild(s);
   }
 }
 

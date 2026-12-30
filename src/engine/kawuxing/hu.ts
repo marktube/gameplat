@@ -92,7 +92,7 @@ export function tingTiles(hand: Tile[], meldsDone: number): Tile[] {
   if ((hand.length + 3 * meldsDone - 13) % 3 !== 0) return [];
   const out: Tile[] = [];
   for (const t of allTiles()) {
-    if (canHu([...hand, t], meldsDone)) out.push(t);
+    if (countTile(hand, t) < 4 && canHu([...hand, t], meldsDone)) out.push(t);
   }
   return out;
 }

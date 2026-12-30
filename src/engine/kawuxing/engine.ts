@@ -383,9 +383,9 @@ class KawuxingEngine implements GameEngine {
   doBugang(seat: number, tile: Tile, meld: Meld): ActionResult {
     const st = this.st;
     st.hands[seat].splice(st.hands[seat].indexOf(tile), 1);
-    meld.type = "gang";
-    meld.kind = "bu";
-    meld.tiles.push(tile);
+    // 牌组先保持「碰」：抢杠胡成立时结算画面不应显示已完成补杠，
+    // 无人抢杠时在 completeBugang 里再升级为补杠
+    void meld;
     // 抢杠胡检查
     const awaiting: number[] = [];
     // 同上：不预填，键存在 = 已响应
@@ -413,6 +413,14 @@ class KawuxingEngine implements GameEngine {
   }
 
   completeBugang(seat: number, tile: Tile) {
+    const meld = this.st.melds.find(
+      (m) => m.seat === seat && m.type === "peng" && m.tiles[0] === tile
+    );
+    if (meld) {
+      meld.type = "gang";
+      meld.kind = "bu";
+      meld.tiles.push(tile);
+    }
     this.payGang(seat, KW_CONFIG.scoring.gang.bu, "补杠");
     this.gangDraw(seat);
   }
