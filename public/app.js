@@ -27,14 +27,97 @@ function tileText(t) {
   return { 1: "红中", 2: "发财", 3: "白板" }[n] || t;
 }
 
-// 竖排牌面：数字在上、花色在下；字牌单字大号；back 为牌背（他人暗杠）
+// ---- 图案牌面（原创 SVG 绘制，参考日式麻将牌的筒/条纹样排布）----
+// 筒子：同心圆 + 花瓣点；条子：竹节；一条：鸟；字牌：中/发/白板框
+const INK = { blue: "#1d4f9c", green: "#1e7a3c", red: "#c0272d", black: "#23272e" };
+
+function dotMotif(cx, cy, r, color) {
+  let petals = "";
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    petals += `<circle cx="${(cx + Math.cos(a) * r * 0.62).toFixed(1)}" cy="${(cy + Math.sin(a) * r * 0.62).toFixed(1)}" r="${(r * 0.16).toFixed(1)}" fill="${color}"/>`;
+  }
+  return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="${Math.max(1.4, r * 0.22)}"/>` +
+    petals +
+    `<circle cx="${cx}" cy="${cy}" r="${(r * 0.3).toFixed(1)}" fill="${color}"/>`;
+}
+
+function bambooMotif(cx, cy, h, color) {
+  const w = h * 0.46;
+  const seg = (y) =>
+    `<rect x="${(cx - w / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(h * 0.3).toFixed(1)}" rx="${(w * 0.45).toFixed(1)}" fill="${color}"/>` +
+    `<rect x="${(cx - w * 0.16).toFixed(1)}" y="${(y + h * 0.05).toFixed(1)}" width="${(w * 0.32).toFixed(1)}" height="${(h * 0.2).toFixed(1)}" rx="${(w * 0.16).toFixed(1)}" fill="#f7f3e8" opacity="0.85"/>`;
+  return seg(cy - h / 2) + seg(cy - h * 0.15) + seg(cy + h * 0.2) +
+    `<rect x="${(cx - w * 0.62).toFixed(1)}" y="${(cy - h * 0.19).toFixed(1)}" width="${(w * 1.24).toFixed(1)}" height="${(h * 0.07).toFixed(1)}" rx="1" fill="${color}"/>` +
+    `<rect x="${(cx - w * 0.62).toFixed(1)}" y="${(cy + h * 0.13).toFixed(1)}" width="${(w * 1.24).toFixed(1)}" height="${(h * 0.07).toFixed(1)}" rx="1" fill="${color}"/>`;
+}
+
+// 点位布局（60x84 画布）：[x, y, 颜色]
+const DOT_LAYOUTS = {
+  2: [[30, 24, "blue"], [30, 60, "green"]],
+  3: [[18, 20, "blue"], [30, 42, "red"], [42, 64, "green"]],
+  4: [[19, 24, "blue"], [41, 24, "green"], [19, 60, "green"], [41, 60, "blue"]],
+  5: [[18, 22, "blue"], [42, 22, "green"], [30, 42, "red"], [18, 62, "green"], [42, 62, "blue"]],
+  6: [[19, 20, "green"], [41, 20, "green"], [19, 42, "red"], [41, 42, "red"], [19, 64, "red"], [41, 64, "red"]],
+  7: [[16, 16, "green"], [28, 22, "green"], [40, 28, "green"], [19, 52, "red"], [41, 52, "red"], [19, 70, "red"], [41, 70, "red"]],
+  8: [[19, 16, "blue"], [41, 16, "blue"], [19, 36, "blue"], [41, 36, "blue"], [19, 56, "blue"], [41, 56, "blue"], [19, 74, "blue"], [41, 74, "blue"]],
+  9: [[16, 20, "green"], [30, 20, "green"], [44, 20, "green"], [16, 42, "red"], [30, 42, "red"], [44, 42, "red"], [16, 64, "blue"], [30, 64, "blue"], [44, 64, "blue"]],
+};
+const BAMBOO_LAYOUTS = {
+  2: [[30, 24, "blue"], [30, 60, "green"]],
+  3: [[30, 20, "blue"], [19, 58, "green"], [41, 58, "green"]],
+  4: [[19, 24, "blue"], [41, 24, "green"], [19, 60, "green"], [41, 60, "blue"]],
+  5: [[18, 22, "blue"], [42, 22, "green"], [30, 42, "red"], [18, 62, "green"], [42, 62, "blue"]],
+  6: [[19, 20, "green"], [41, 20, "green"], [19, 42, "green"], [41, 42, "green"], [19, 64, "green"], [41, 64, "green"]],
+  7: [[30, 16, "red"], [17, 42, "green"], [30, 42, "green"], [43, 42, "green"], [17, 66, "green"], [30, 66, "green"], [43, 66, "green"]],
+  8: [[19, 17, "blue"], [41, 17, "blue"], [19, 38, "blue"], [41, 38, "blue"], [19, 59, "blue"], [41, 59, "blue"], [19, 76, "blue"], [41, 76, "blue"]],
+  9: [[16, 20, "green"], [30, 20, "green"], [44, 20, "green"], [16, 42, "red"], [30, 42, "red"], [44, 42, "red"], [16, 64, "blue"], [30, 64, "blue"], [44, 64, "blue"]],
+};
+
+function birdSvg() {
+  // 一条：程式化小鸟（绿身、红冠、蓝尾）
+  return `<g>
+    <path d="M30 78 L14 52 L24 54 L18 38 L28 46 L30 34 L34 48 L44 40 L38 56 L48 54 L34 78 Z" fill="${INK.blue}"/>
+    <ellipse cx="31" cy="42" rx="11" ry="15" fill="${INK.green}" transform="rotate(-12 31 42)"/>
+    <path d="M24 34 Q38 30 40 46 Q30 52 23 44 Z" fill="#2e9e57"/>
+    <circle cx="27" cy="24" r="8" fill="${INK.green}"/>
+    <path d="M20 22 L9 26 L20 29 Z" fill="#e8a13a"/>
+    <circle cx="25" cy="23" r="1.8" fill="#fff"/><circle cx="25" cy="23" r="0.9" fill="#111"/>
+    <path d="M27 16 Q24 8 18 6 M29 16 Q29 7 24 3 M31 17 Q35 9 40 8" stroke="${INK.red}" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+    <circle cx="18" cy="6" r="2.4" fill="${INK.red}"/><circle cx="24" cy="3" r="2.4" fill="${INK.red}"/><circle cx="40" cy="8" r="2.4" fill="${INK.red}"/>
+    <path d="M28 56 L26 66 M35 55 L36 66" stroke="#8a5a2b" stroke-width="2" stroke-linecap="round"/>
+  </g>`;
+}
+
+function tileFaceSvg(t) {
+  const s = t[0], n = Number(t.slice(1));
+  let body = "";
+  if (s === "d" && n === 1) {
+    body = dotMotif(30, 42, 21, INK.black) + dotMotif(30, 42, 13.5, INK.red) +
+      `<circle cx="30" cy="42" r="5" fill="${INK.green}"/>`;
+  } else if (s === "d") {
+    const r = n <= 4 ? 10.5 : n <= 6 ? 9.5 : 8;
+    body = DOT_LAYOUTS[n].map(([x, y, c]) => dotMotif(x, y, r, INK[c])).join("");
+  } else if (s === "b" && n === 1) {
+    body = birdSvg();
+  } else if (s === "b") {
+    const h = n <= 5 ? 26 : n <= 7 ? 21 : 16;
+    body = BAMBOO_LAYOUTS[n].map(([x, y, c]) => bambooMotif(x, y, h, INK[c])).join("");
+  } else if (n === 1) {
+    body = `<text x="30" y="60" text-anchor="middle" font-size="42" font-weight="700" fill="${INK.red}" font-family="'Noto Serif SC','Songti SC',serif">中</text>`;
+  } else if (n === 2) {
+    body = `<text x="30" y="60" text-anchor="middle" font-size="42" font-weight="700" fill="${INK.green}" font-family="'Noto Serif SC','Songti SC',serif">发</text>`;
+  } else {
+    body = `<rect x="13" y="12" width="34" height="60" rx="4" fill="none" stroke="${INK.blue}" stroke-width="3.5"/>` +
+      `<rect x="19" y="18" width="22" height="48" rx="3" fill="none" stroke="${INK.blue}" stroke-width="1.6"/>`;
+  }
+  return `<svg class="face" viewBox="0 0 60 84" aria-hidden="true">${body}</svg>`;
+}
+
+// 图案牌面；back 为牌背（他人暗杠，橙色背）
 function tileInner(t) {
-  if (t === "back") return `<span class="rank zi">🀫</span>`;
-  const s = t[0], n = t.slice(1);
-  if (s === "d") return `<span class="rank">${n}</span><span class="suit">筒</span>`;
-  if (s === "b") return `<span class="rank">${n}</span><span class="suit">条</span>`;
-  const zi = { 1: "中", 2: "发", 3: "白" }[n] || "?";
-  return `<span class="rank zi">${zi}</span>`;
+  if (t === "back") return `<span class="backface"></span>`;
+  return tileFaceSvg(t);
 }
 
 function makeTile(t, cls) {
