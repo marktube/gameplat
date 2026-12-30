@@ -44,6 +44,10 @@ button.primary { background: #d8a13a; color: #1c1508; font-weight: 700; }
 .player b { font-size: 14px; }
 .player span { color: #9db8ad; font-size: 12px; }
 .lobbyhint { color: #9db8ad; font-size: 13px; margin-bottom: 8px; min-height: 16px; }
+.aibtns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.aibtns:empty { margin-bottom: 0; }
+.aibtns button { padding: 7px 12px; font-size: 13px; }
+.aibtns .dim { color: #6f8a7f; font-size: 12px; }
 
 .table { background: #0c1714; border-radius: 10px; padding: 10px; min-height: 110px; }
 .sectiontitle { color: #6f8a7f; font-size: 12px; letter-spacing: 2px; margin: 6px 0 2px; }

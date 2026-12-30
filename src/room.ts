@@ -29,6 +29,8 @@ export class RoomDO {
   gameKey = "kawuxing";
   seats: (string | null)[] = pad(null, null);
   seatTokens: (string | null)[] = pad(null, null);
+  aiSeats: boolean[] = pad(null, false);
+  aiDueAt = 0;
   engine: GameEngine | null = null;
   round = 0;
   points: number[] = pad(null, 0);
@@ -57,6 +59,7 @@ export class RoomDO {
       this.gameKey = meta.game ?? "kawuxing";
       this.seats = pad(meta.seats, null);
       this.seatTokens = pad(meta.seatTokens, null);
+      this.aiSeats = pad(meta.aiSeats, false).map(Boolean);
       this.round = meta.round ?? 0;
       this.points = pad(meta.points, 0);
     }
@@ -94,6 +97,7 @@ export class RoomDO {
         game: this.gameKey,
         seats: this.seats,
         seatTokens: this.seatTokens,
+        aiSeats: this.aiSeats,
         round: this.round,
         points: this.points,
       },
@@ -164,6 +168,10 @@ export class RoomDO {
           this.sendErr(ws, "请先加入房间");
           return;
         }
+        if (msg.t === "addai" || msg.t === "removeai") {
+          await this.manageAi(ws, seat, msg.t === "addai");
+          return;
+        }
         if (msg.t === "start") {
           await this.startGame(ws, seat);
           return;
@@ -210,6 +218,7 @@ export class RoomDO {
     if (seat >= 0 && !this.hasLive(seat, ws) && (!this.engine || this.engine.finished())) {
       this.seats[seat] = null;
       this.seatTokens[seat] = null;
+      this.aiSeats[seat] = false;
       await this.persist();
       this.broadcast();
     }
@@ -246,7 +255,7 @@ export class RoomDO {
     }
     // 2) 同名重连（令牌丢失时）：座位无活连接才可接管；有人在线则拒绝串号
     if (seat < 0) {
-      const idx = this.seats.indexOf(name);
+      const idx = this.seats.findIndex((n, i) => n === name && !this.aiSeats[i]);
       if (idx >= 0) {
         if (this.hasLive(idx, ws)) {
           this.sendErr(ws, `昵称「${name}」已在房间中，换个昵称或用原来的设备重连`, true);
@@ -276,6 +285,7 @@ export class RoomDO {
       }
     }
     this.seats[seat] = name;
+    this.aiSeats[seat] = false;
     this.seatTokens[seat] = crypto.randomUUID();
     (ws as any).serializeAttachment({ seat });
     await this.persist();
@@ -322,7 +332,7 @@ export class RoomDO {
       sittingOut,
       activeNext,
       dealer,
-      dealerOnline: dealer >= 0 && this.hasLive(dealer),
+      dealerOnline: dealer >= 0 && !this.aiSeats[dealer] && this.hasLive(dealer),
       canStart: occupied.length >= 3,
     };
   }
@@ -362,8 +372,72 @@ export class RoomDO {
     await this.afterChange();
   }
 
+  // ---------- 简单 AI（拿什么打什么，胡牌自动判定） ----------
+  // 加入/移除 AI 限庄家操作；庄家本身是 AI 时庄家无法操作，任一真人可代管，避免卡死
+
+  async manageAi(ws: WebSocket, seat: number, add: boolean) {
+    if (this.engine && !this.engine.finished()) {
+      this.sendErr(ws, "牌局进行中不能调整 AI，下一局开始前再改");
+      return;
+    }
+    const info = this.startInfo();
+    const dealerIsAi = info.dealer >= 0 && this.aiSeats[info.dealer];
+    if (seat !== info.dealer && !dealerIsAi) {
+      this.sendErr(ws, `只有庄家（${this.seats[info.dealer] || "庄家"}）才能加入/移除 AI`);
+      return;
+    }
+    if (add) {
+      const empty = this.seats.indexOf(null);
+      if (empty < 0) {
+        this.sendErr(ws, "房间已满，没有空位给 AI");
+        return;
+      }
+      const names = ["🤖AI小狐", "🤖AI小猫", "🤖AI小狗", "🤖AI小熊"];
+      this.seats[empty] = names.find((n) => !this.seats.includes(n)) ?? "🤖AI";
+      this.aiSeats[empty] = true;
+      this.seatTokens[empty] = null;
+    } else {
+      const idx = this.aiSeats.lastIndexOf(true);
+      if (idx < 0) {
+        this.sendErr(ws, "房间里没有 AI");
+        return;
+      }
+      this.seats[idx] = null;
+      this.aiSeats[idx] = false;
+      this.seatTokens[idx] = null;
+    }
+    await this.persist();
+    this.broadcast();
+  }
+
+  /** 当前需要 AI 行动的座位与动作；没有则 null */
+  aiNextAction(): { seat: number; act: any } | null {
+    if (!this.engine || this.engine.finished()) return null;
+    for (let seat = 0; seat < SEAT_COUNT; seat++) {
+      if (!this.aiSeats[seat] || this.seats[seat] === null) continue;
+      const v: any = this.engine.view(seat);
+      if (v.phase !== "playing") continue;
+      // 响应阶段：能胡自动胡，否则过（不碰不杠）
+      if (v.pending && Array.isArray(v.pending.myOptions) && v.pending.myOptions.length > 0) {
+        return {
+          seat,
+          act: { type: "claim", choice: v.pending.myOptions.includes("hu") ? "hu" : null },
+        };
+      }
+      // 自己回合：能自摸自动胡，否则拿什么打什么（打出刚摸的牌；无摸牌则打手牌第一张）
+      if (!v.pending && v.turn === seat) {
+        if (v.selfOptions?.canHu) return { seat, act: { type: "hu" } };
+        const tile = v.drawnTile || (Array.isArray(v.hand) ? v.hand[0] : null);
+        if (tile) return { seat, act: { type: "discard", tile } };
+      }
+    }
+    return null;
+  }
+
   async afterChange() {
     await this.persist();
+    // AI 有待办动作时稍等片刻再动，给真人看清牌局的时间
+    this.aiDueAt = this.aiNextAction() ? Date.now() + 800 : 0;
     await this.scheduleAlarm();
     this.broadcast();
   }
@@ -372,8 +446,9 @@ export class RoomDO {
     if (this.engine && !this.engine.finished()) {
       const v: any = this.engine.view(null);
       const deadline = v.pendingDeadline || v.turnDeadline || 0;
-      if (deadline) {
-        await this.state.storage.setAlarm(Math.max(Date.now() + 1000, deadline));
+      const times = [deadline, this.aiDueAt].filter((t) => t > 0);
+      if (times.length > 0) {
+        await this.state.storage.setAlarm(Math.max(Date.now() + 200, Math.min(...times)));
         return;
       }
     }
@@ -384,6 +459,21 @@ export class RoomDO {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       if (!this.engine || this.engine.finished()) return;
+      const ai = this.aiNextAction();
+      if (ai && Date.now() >= this.aiDueAt) {
+        const r = this.engine.action(ai.seat, ai.act);
+        if (r.ok) {
+          await this.afterChange();
+        } else {
+          // AI 动作意外失败：停掉 AI 重试，只留回合超时兜底，避免 800ms 死循环饿死 onTimeout
+          console.error("AI action failed", ai, r.error);
+          this.aiDueAt = 0;
+          await this.persist();
+          await this.scheduleAlarm();
+          this.broadcast();
+        }
+        return;
+      }
       if (this.engine.onTimeout()) {
         await this.afterChange();
       } else {
@@ -399,6 +489,7 @@ export class RoomDO {
     const info = this.startInfo();
     const room = {
       seats: this.seats,
+      aiSeats: this.aiSeats,
       points: this.points,
       nextDealer: info.dealer,
       nextSittingOut: info.sittingOut,

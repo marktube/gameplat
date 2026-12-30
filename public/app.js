@@ -239,6 +239,43 @@ function canIStart() {
   return mySeat === r.nextDealer || !r.dealerOnline;
 }
 
+// 加入/移除 AI 限庄家操作（庄家是 AI 时任一真人可代管，与服务端一致）
+function canManageAi() {
+  const r = roomInfo;
+  if (!r || mySeat < 0) return false;
+  return mySeat === r.nextDealer || !!(r.aiSeats && r.aiSeats[r.nextDealer]);
+}
+
+function renderAiBtns() {
+  const el = $("#aiBtns");
+  if (!el) return;
+  el.innerHTML = "";
+  const r = roomInfo || {};
+  const seats = r.seats || [];
+  const aiCount = (r.aiSeats || []).filter(Boolean).length;
+  const empty = seats.filter((n) => !n).length;
+  if (!canManageAi()) {
+    if (aiCount > 0) el.innerHTML = `<span class="dim">🤖 AI 陪玩 ${aiCount} 位（拿什么打什么，能胡自动胡）</span>`;
+    return;
+  }
+  if (empty > 0) {
+    const b = document.createElement("button");
+    b.textContent = "🤖 加入 AI 陪玩";
+    b.onclick = () => send({ t: "addai" });
+    el.appendChild(b);
+  }
+  if (aiCount > 0) {
+    const b = document.createElement("button");
+    b.textContent = "移除 AI";
+    b.onclick = () => send({ t: "removeai" });
+    el.appendChild(b);
+  }
+  const tip = document.createElement("span");
+  tip.className = "dim";
+  tip.textContent = "AI：拿什么打什么，能胡自动胡（庄家操作）";
+  el.appendChild(tip);
+}
+
 function seatName(seats, i) {
   return (seats && seats[i]) || `座位${i + 1}`;
 }
@@ -265,6 +302,7 @@ function renderLobby(m) {
       `<span>${(m.points && m.points[i]) || 0} 分</span>`;
     el.appendChild(d);
   });
+  renderAiBtns();
   const count = m.seats.filter(Boolean).length;
   const btn = $("#startBtn");
   const hint = $("#lobbyHint");
@@ -289,6 +327,8 @@ function renderLobby(m) {
 
 function render() {
   const v = view;
+  if (v.phase === "playing") { const ab = $("#aiBtns"); if (ab) ab.innerHTML = ""; }
+  else renderAiBtns();
   $("#startBtn").classList.add("hidden");
   $("#lobbyHint").textContent = "";
   const pl = $("#players");

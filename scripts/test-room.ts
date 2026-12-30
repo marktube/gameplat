@@ -160,4 +160,80 @@ await join(room2, ws3b, "丁", room.seatTokens[3] || "");
 assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   "DO 重启后状态恢复且令牌可接回座位");
 
+
+// ---------- 简单 AI：庄家限操作 / 拿什么打什么 / 胡牌自动判定 ----------
+{
+  const { room: r3 } = makeRoom();
+  const h = new FakeWS(); const h2 = new FakeWS();
+  (r3.state as any).acceptWebSocket(h); (r3.state as any).acceptWebSocket(h2);
+  await join(r3, h, "主人");
+  await join(r3, h2, "客人");
+  // 非庄家（客人）加 AI 被拒
+  await send(r3, h2, { t: "addai" });
+  assert((h2.last("err")?.msg || "").includes("庄家"), "非庄家加 AI 被拒");
+  assert(r3.aiSeats.every((x) => !x), "被拒后无 AI 入座");
+  // 庄家加两个 AI 凑满四人
+  await send(r3, h, { t: "addai" });
+  await send(r3, h, { t: "addai" });
+  assert(r3.aiSeats.filter(Boolean).length === 2 && r3.seats.every(Boolean),
+    "庄家加入 AI 凑满四人", r3.seats);
+  await send(r3, h, { t: "addai" });
+  assert((h.last("err")?.msg || "").includes("已满"), "满员时加 AI 被拒");
+  // 庄家移除一个 AI 再加回
+  await send(r3, h, { t: "removeai" });
+  assert(r3.aiSeats.filter(Boolean).length === 1, "庄家移除 AI");
+  await send(r3, h, { t: "addai" });
+  // 开局：首局四号位（AI）轮空，庄家主人先出
+  await send(r3, h, { t: "start" });
+  const v0 = h.last("state")?.s;
+  assert(v0 && v0.turn === 0 && v0.sittingOut === 3, "含 AI 开局正常", v0 && { turn: v0.turn });
+  // 牌局进行中不能调整 AI
+  await send(r3, h, { t: "removeai" });
+  assert((h.last("err")?.msg || "").includes("进行中"), "牌局进行中调整 AI 被拒");
+  // 主人打出摸的牌 → 客人过/出牌后轮到 AI，alarm 驱动 AI 拿什么打什么
+  const drawn = v0.drawnTile || v0.hand[0];
+  await send(r3, h, { t: "act", type: "discard", tile: drawn });
+  // 客人若需响应则过，然后出牌
+  let guard = 0;
+  while (guard++ < 30) {
+    const v = h.last("state")?.s;
+    if (!v || v.phase !== "playing") break;
+    if (v.pending) {
+      const vh = h2.last("state")?.s;
+      if (vh?.pending?.myOptions?.length) await send(r3, h2, { t: "act", type: "claim", choice: null });
+      const vm = h.last("state")?.s;
+      if (vm?.pending?.myOptions?.length) await send(r3, h, { t: "act", type: "claim", choice: null });
+      r3.aiDueAt = 0; await r3.alarm();
+      continue;
+    }
+    if (v.turn === 1) {
+      const vh = h2.last("state")?.s;
+      await send(r3, h2, { t: "act", type: "discard", tile: vh.drawnTile || vh.hand[0] });
+      continue;
+    }
+    if (r3.aiSeats[v.turn]) { r3.aiDueAt = 0; await r3.alarm(); continue; }
+    break; // 回到主人回合
+  }
+  const vEnd = h.last("state")?.s;
+  const aiDiscarded = (vEnd?.log || []).some((l: string) => l.includes("AI") && l.includes("打出"));
+  assert(aiDiscarded, "AI 自动出牌（拿什么打什么）", vEnd?.log?.slice(-4));
+  // AI 自摸自动判定：构造 AI 听牌且摸到胡牌
+  const eng3: any = r3.engine;
+  eng3.st.pending = null; eng3.st.turn = 2; eng3.st.drew = true;
+  eng3.st.melds = eng3.st.melds.filter((m: any) => m.seat !== 2);
+  eng3.st.hands[2] = ["d1","d1","d1","d2","d3","d4","b6","b7","b8","z1","z1","z1","d5","d5"];
+  const act = r3.aiNextAction();
+  assert(act?.seat === 2 && act?.act?.type === "hu", "AI 能自摸时自动胡", act);
+  // AI 点炮自动判定：pending 等待 AI 且能胡
+  eng3.st.hands[2] = ["d1","d1","d1","d2","d3","d4","b6","b7","b8","z1","z1","z1","d5"];
+  eng3.st.pending = { tile: "d5", from: 0, kind: "discard", awaiting: [2], claimed: {}, deadline: Date.now() + 10000 };
+  const act2 = r3.aiNextAction();
+  assert(act2?.act?.type === "claim" && act2?.act?.choice === "hu", "AI 能点炮胡时自动胡", act2);
+  // AI 不能胡时过（不碰不杠）：手里两张 d5 也只过
+  eng3.st.hands[2] = ["d5","d5","d1","d2","d3","b1","b2","b3","b7","b8","b9","z1","z2"];
+  eng3.st.pending = { tile: "d5", from: 0, kind: "discard", awaiting: [2], claimed: {}, deadline: Date.now() + 10000 };
+  const act3 = r3.aiNextAction();
+  assert(act3?.act?.choice === null, "AI 不碰不杠、不能胡就过", act3);
+}
+
 console.log("\n房间管理测试全部通过");
