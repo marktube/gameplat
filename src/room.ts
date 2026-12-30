@@ -207,8 +207,9 @@ export class RoomDO {
     // 响应超时闹钟
     if (this.engine && !this.engine.finished()) {
       const v: any = this.engine.view(null);
-      if (v.pendingDeadline) {
-        await this.state.storage.setAlarm(Math.max(Date.now() + 1000, v.pendingDeadline));
+      const deadline = v.pendingDeadline || v.turnDeadline || 0;
+      if (deadline) {
+        await this.state.storage.setAlarm(Math.max(Date.now() + 1000, deadline));
       } else {
         await this.state.storage.deleteAlarm();
       }

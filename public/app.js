@@ -15,6 +15,22 @@ function tileText(t) {
   return { 1: "红中", 2: "发财", 3: "白板" }[n] || t;
 }
 
+// 竖排牌面：数字在上、花色在下；字牌单字大号
+function tileInner(t) {
+  const s = t[0], n = t.slice(1);
+  if (s === "d") return `<span class="rank">${n}</span><span class="suit">筒</span>`;
+  if (s === "b") return `<span class="rank">${n}</span><span class="suit">条</span>`;
+  const zi = { 1: "中", 2: "发", 3: "白" }[n] || "?";
+  return `<span class="rank zi">${zi}</span>`;
+}
+
+function makeTile(t, cls) {
+  const b = document.createElement("button");
+  b.className = "tile " + (SUIT_CLASS[t[0]] || "") + (cls ? " " + cls : "");
+  b.innerHTML = tileInner(t);
+  return b;
+}
+
 function connect(room, name) {
   roomCode = room;
   myName = name;
@@ -26,7 +42,7 @@ function connect(room, name) {
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === "err") { alert(m.msg); return; }
     if (m.t === "lobby") renderLobby(m);
-    if (m.t === "state") { view = m.s; mySeat = m.s.yourSeat; render(); }
+    if (m.t === "state") { view = m.s; mySeat = m.s.yourSeat ?? -1; render(); }
   };
   ws.onclose = () => { setTimeout(() => connect(room, name), 1500); };
 }
@@ -41,10 +57,27 @@ function enterBoard(room) {
   $("#roomTag").textContent = "房间 " + room;
 }
 
+// ---------- 倒计时 ----------
+
+function cdSpan(deadlineMs) {
+  if (!deadlineMs) return "";
+  const s = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+  return `<span class="cd" data-deadline="${deadlineMs}">${s}s</span>`;
+}
+
+setInterval(() => {
+  document.querySelectorAll("[data-deadline]").forEach((el) => {
+    const dl = parseInt(el.dataset.deadline, 10);
+    if (!dl) return;
+    el.textContent = Math.max(0, Math.ceil((dl - Date.now()) / 1000)) + "s";
+  });
+}, 1000);
+
 // ---------- 大厅 ----------
 
 function renderLobby(m) {
   enterBoard(roomCode);
+  $("#claimOverlay").classList.add("hidden");
   const el = $("#players");
   el.innerHTML = "";
   m.seats.forEach((n, i) => {
@@ -92,72 +125,119 @@ function render() {
     d.className = "discardrow";
     d.innerHTML = `<span class="pname">${v.players[i].name}：</span>` +
       (pile.length
-        ? pile.map((t) => `<span class="tile mini ${SUIT_CLASS[t[0]]}">${tileText(t)}</span>`).join("")
+        ? pile.map((t) => makeMini(t)).join("")
         : "<span class='dim'>（无）</span>");
     dl.appendChild(d);
   });
 
+  renderHand(v);
+  renderActions();
+  $("#log").innerHTML = (v.log || []).slice(-12).map((l) => `<div>${l}</div>`).join("");
+}
+
+function makeMini(t) {
+  return `<span class="tile mini ${SUIT_CLASS[t[0]] || ""}">${tileInner(t)}</span>`;
+}
+
+function renderHand(v) {
   const h = $("#hand");
   h.innerHTML = "";
   selected = null;
-  (v.hand || []).forEach((t) => {
-    const b = document.createElement("button");
-    b.className = "tile " + SUIT_CLASS[t[0]];
-    b.textContent = tileText(t);
+  const addHandTile = (t, cls) => {
+    const b = makeTile(t, cls);
     b.onclick = () => {
       if (selected === t) {
         selected = null;
         send({ t: "act", type: "discard", tile: t });
       } else {
         selected = t;
-        [...h.children].forEach((c) => c.classList.remove("sel"));
+        [...h.querySelectorAll(".tile")].forEach((c) => c.classList.remove("sel"));
         b.classList.add("sel");
       }
     };
     h.appendChild(b);
-  });
-
-  renderActions();
-  $("#log").innerHTML = (v.log || []).slice(-12).map((l) => `<div>${l}</div>`).join("");
+  };
+  (v.hand || []).forEach((t) => addHandTile(t));
+  // 刚摸的牌：与手牌间隔开，放在最右侧并高亮
+  if (v.drawnTile) {
+    const gap = document.createElement("span");
+    gap.className = "drawn-gap";
+    h.appendChild(gap);
+    addHandTile(v.drawnTile, "drawn");
+  }
 }
 
 function renderActions() {
   const a = $("#actions");
   a.innerHTML = "";
-  const add = (label, fn, cls) => {
-    const b = document.createElement("button");
-    b.className = "act " + (cls || "");
-    b.textContent = label;
-    b.onclick = fn;
-    a.appendChild(b);
-  };
+  const ov = $("#claimOverlay");
 
   if (!view || view.phase !== "playing") {
+    ov.classList.add("hidden");
     if (view && view.lastWin) {
       const w = view.players[view.lastWin.seat];
       const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
       a.innerHTML = `<span class="result">${w.name} ${byText} ${tileText(view.lastWin.tile)}（${view.lastWin.fans.join("、")}）</span>`;
     }
-    if (mySeat >= 0) add("再来一局", () => send({ t: "start" }), "primary");
+    if (mySeat >= 0) {
+      const b = document.createElement("button");
+      b.className = "primary";
+      b.textContent = "再来一局";
+      b.onclick = () => send({ t: "start" });
+      a.appendChild(b);
+    }
     return;
   }
 
+  // 碰/杠/胡 大按钮弹窗
   if (view.pending && view.pending.myOptions && view.pending.myOptions.length) {
-    a.innerHTML = `<span class="dim">响应 ${tileText(view.pending.tile)}（${view.pending.waitSec}s）：</span>`;
-    if (view.pending.myOptions.includes("hu")) add("胡！", () => send({ t: "act", type: "claim", choice: "hu" }), "primary");
-    if (view.pending.myOptions.includes("gang")) add("杠", () => send({ t: "act", type: "claim", choice: "gang" }));
-    if (view.pending.myOptions.includes("peng")) add("碰", () => send({ t: "act", type: "claim", choice: "peng" }));
-    add("过", () => send({ t: "act", type: "claim", choice: null }));
+    ov.classList.remove("hidden");
+    $("#claimTitle").innerHTML = `有人打出 <span class="ptile">${tileText(view.pending.tile)}</span>`;
+    const cc = $("#claimCount");
+    cc.dataset.deadline = view.pending.deadlineMs;
+    cc.textContent = view.pending.waitSec + "s";
+    const cb = $("#claimBtns");
+    cb.innerHTML = "";
+    const addBig = (label, choice, cls) => {
+      const b = document.createElement("button");
+      b.className = cls || "";
+      b.textContent = label;
+      b.onclick = () => send({ t: "act", type: "claim", choice });
+      cb.appendChild(b);
+    };
+    if (view.pending.myOptions.includes("hu")) addBig("胡！", "hu", "hu");
+    if (view.pending.myOptions.includes("gang")) addBig("杠", "gang", "gang");
+    if (view.pending.myOptions.includes("peng")) addBig("碰", "peng", "peng");
+    addBig("过", null, "ghost");
+    a.innerHTML = `<span class="dim">请选择是否响应</span>`;
     return;
   }
+  ov.classList.add("hidden");
 
   if (view.turn === mySeat) {
-    a.innerHTML = `<span class="dim">轮到你，点选一张牌再点一次打出${view.afterGang ? "（杠后）" : ""}</span>`;
+    a.innerHTML = `<span class="dim">轮到你，点选一张牌再点一次打出 ${cdSpan(view.turnDeadline)}</span>` +
+      (view.afterGang ? `<span class="dim">（杠后）</span>` : "");
     const so = view.selfOptions;
     if (so) {
-      if (so.canHu) add("自摸胡！", () => send({ t: "act", type: "hu" }), "primary");
-      (so.bugang || []).forEach((t) => add(`补杠 ${tileText(t)}`, () => send({ t: "act", type: "bugang", tile: t })));
-      (so.angang || []).forEach((t) => add(`暗杠 ${tileText(t)}`, () => send({ t: "act", type: "angang", tile: t })));
+      if (so.canHu) {
+        const b = document.createElement("button");
+        b.className = "primary";
+        b.textContent = "自摸胡！";
+        b.onclick = () => send({ t: "act", type: "hu" });
+        a.appendChild(b);
+      }
+      (so.bugang || []).forEach((t) => {
+        const b = document.createElement("button");
+        b.textContent = `补杠 ${tileText(t)}`;
+        b.onclick = () => send({ t: "act", type: "bugang", tile: t });
+        a.appendChild(b);
+      });
+      (so.angang || []).forEach((t) => {
+        const b = document.createElement("button");
+        b.textContent = `暗杠 ${tileText(t)}`;
+        b.onclick = () => send({ t: "act", type: "angang", tile: t });
+        a.appendChild(b);
+      });
     }
     if (view.ting && view.ting.length) {
       a.innerHTML += `<span class="dim ting">听：${view.ting.map(tileText).join(" ")}</span>`;
@@ -166,10 +246,10 @@ function renderActions() {
   }
 
   if (view.pending) {
-    a.innerHTML = `<span class="dim">等待其他人响应…</span>`;
+    a.innerHTML = `<span class="dim">等待其他人响应 ${cdSpan(view.pending.deadlineMs)}</span>`;
   } else {
     const name = view.players[view.turn] ? view.players[view.turn].name : "";
-    a.innerHTML = `<span class="dim">等待 ${name} 出牌…</span>`;
+    a.innerHTML = `<span class="dim">等待 ${name} 出牌 ${cdSpan(view.turnDeadline)}</span>`;
   }
 }
 

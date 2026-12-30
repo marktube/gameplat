@@ -18,6 +18,22 @@ else {
   process.exit(1);
 }
 
+// 1b) 视图：刚摸的牌单独分离（drawnTile），出牌截止时间已设置
+const v1: any = e.view(st.dealer);
+const lastTile = st.hands[st.dealer][st.hands[st.dealer].length - 1];
+if (v1.drawnTile === lastTile && !v1.hand.includes(lastTile) && v1.hand.length === 13) {
+  console.log("✓ 视图分离刚摸的牌（drawnTile，手牌 13 张）");
+} else {
+  console.error(`✗ drawnTile 错误: drawn=${JSON.stringify(v1.drawnTile)} last=${lastTile} handLen=${v1.hand.length}`);
+  process.exit(1);
+}
+if (v1.turnDeadline && v1.turnDeadline > Date.now() - 1000) {
+  console.log("✓ 出牌截止时间已设置（20s 窗口）");
+} else {
+  console.error(`✗ turnDeadline 未设置: ${v1.turnDeadline}`);
+  process.exit(1);
+}
+
 // 2) 自摸平胡：基础分 1 × 平胡 1 × zimoMul 1 × 两家 = +2/-1/-1
 st.hands[0] = ["d1", "d1", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "d5", "d5"];
 st.turn = 0;
@@ -77,6 +93,14 @@ if (!r4.ok) {
   console.error(`✗ 出牌失败 ${JSON.stringify(r4)}`);
   process.exit(1);
 }
+// 回归：碰窗口内，碰家的视图必须给出 myOptions 提示
+const v4: any = e4.view(opp4);
+if (v4.pending && v4.pending.myOptions.includes("peng")) {
+  console.log("✓ 碰窗口视图提示正确（myOptions 含 peng）");
+} else {
+  console.error(`✗ 碰窗口视图提示缺失: ${JSON.stringify(v4.pending)}`);
+  process.exit(1);
+}
 // next4 无可响应选项（awaiting 只含 opp4），opp4 响应后立即结算
 const r4b = e4.action(opp4, { type: "claim", choice: "peng" });
 const st4b: any = (e4 as any).st;
@@ -89,6 +113,74 @@ if (
   console.log("✓ 碰响应 → 碰家回合（11 张暗牌 + 明碰）");
 } else {
   console.error(`✗ 碰流程错误 r4b=${JSON.stringify(r4b)} turn=${st4b.turn}`);
+  process.exit(1);
+}
+
+// 6) 出牌超时：onTimeout 自动打出刚摸的牌并推进到下家
+const e5 = kawuxingFactory.create({ names: [...names], points: [0, 0, 0], round: 0 });
+const st5: any = (e5 as any).st;
+const t5 = st5.turn;
+st5.hands[t5] = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "z1", "z1", "z1", "z2"];
+st5.hands[(t5 + 1) % 3] = Array(13).fill("z1");
+st5.hands[(t5 + 2) % 3] = Array(13).fill("z1");
+const r5 = e5.onTimeout();
+const st5b: any = (e5 as any).st;
+if (
+  r5 &&
+  st5b.discards[t5].includes("z2") &&
+  st5b.turn === (t5 + 1) % 3 &&
+  st5b.hands[(t5 + 1) % 3].length === 14
+) {
+  console.log("✓ 出牌超时自动打出（z2）并推进下家");
+} else {
+  console.error(`✗ 超时出牌错误 r=${r5} turn=${st5b.turn} discards=${JSON.stringify(st5b.discards)}`);
+  process.exit(1);
+}
+
+// 7) 杠提示回归：A 持三张 z1，B 打出 z1 → A 视图出现杠提示，期间 C 不摸牌
+const e6 = kawuxingFactory.create({ names: [...names], points: [0, 0, 0], round: 0 });
+const st6: any = (e6 as any).st;
+const t6 = st6.turn;
+const next6 = (t6 + 1) % 3;
+const opp6 = (t6 + 2) % 3;
+st6.hands[t6] = ["z1", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "b1", "b2", "b3", "z2", "z2", "z3"];
+st6.hands[next6] = Array(13).fill("z3");
+st6.hands[opp6] = ["z1", "z1", "z1", "z1", "z1", "z1", "z1", "z1", "z1", "z1", "z1", "z1", "d9"];
+const r6 = e6.action(t6, { type: "discard", tile: "z1" });
+const st6b: any = (e6 as any).st;
+const v6opp: any = e6.view(opp6);
+const v6next: any = e6.view(next6);
+if (
+  r6.ok &&
+  st6b.pending &&
+  st6b.turn === t6 &&
+  st6b.hands[next6].length === 13 &&
+  v6opp.pending &&
+  v6opp.pending.myOptions.includes("gang") &&
+  v6next.pending &&
+  v6next.pending.myOptions.length === 0
+) {
+  console.log("✓ 杠窗口：A 收到杠提示，牌局停在等待，C 不摸牌");
+} else {
+  console.error(
+    `✗ 杠窗口错误 r=${JSON.stringify(r6)} pending=${!!st6b.pending} myOpp=${JSON.stringify(v6opp.pending && v6opp.pending.myOptions)}`
+  );
+  process.exit(1);
+}
+// A 选择杠 → 明杠成立并杠后摸牌（12 张暗牌 = 10 - 3 + 摸 1 + ... 即 11 张）
+const r6b = e6.action(opp6, { type: "claim", choice: "gang" });
+const st6c: any = (e6 as any).st;
+if (
+  r6b.ok &&
+  st6c.melds.some((m: any) => m.seat === opp6 && m.type === "gang") &&
+  st6c.turn === opp6 &&
+  st6c.hands[opp6].length === 11
+) {
+  console.log("✓ 明杠成立，杠后摸牌（11 张暗牌待出）");
+} else {
+  console.error(
+    `✗ 明杠流程错误 r=${JSON.stringify(r6b)} turn=${st6c.turn} handLen=${st6c.hands[opp6].length}`
+  );
   process.exit(1);
 }
 

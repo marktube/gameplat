@@ -15,6 +15,8 @@ export const KW_CONFIG = {
   gangDrawFromHead: true,
   /** 碰/杠/胡 响应窗口（毫秒），超时视为过 */
   claimTimeoutMs: 20000,
+  /** 轮到出牌的思考窗口（毫秒），超时自动打出 */
+  discardTimeoutMs: 20000,
   scoring: {
     base: 1,
     /** 自摸：其余两家各付 unit × zimoMul */
@@ -67,6 +69,8 @@ interface KWState {
   drew: boolean;
   /** 刚摸的牌来自杠后（杠上开花判定） */
   afterGang: boolean;
+  /** 本轮出牌截止时间（毫秒 epoch），0 = 无 */
+  turnDeadline: number;
   lastDiscard: { seat: number; tile: Tile } | null;
   pending: Pending | null;
   points: number[];
@@ -98,6 +102,7 @@ class KawuxingEngine implements GameEngine {
       turn: -1,
       drew: false,
       afterGang: false,
+      turnDeadline: 0,
       lastDiscard: null,
       pending: null,
       points: init.points.slice(0, 3),
@@ -141,6 +146,7 @@ class KawuxingEngine implements GameEngine {
     st.turn = seat;
     st.drew = true;
     st.afterGang = afterGang;
+    st.turnDeadline = Date.now() + KW_CONFIG.discardTimeoutMs;
     return true;
   }
 
@@ -149,6 +155,7 @@ class KawuxingEngine implements GameEngine {
     st.phase = "over";
     st.pending = null;
     st.turn = -1;
+    st.turnDeadline = 0;
     this.logEvent("荒庄（牌墙已尽），流局");
   }
 
@@ -227,19 +234,20 @@ class KawuxingEngine implements GameEngine {
   afterDiscard(from: number, tile: Tile): ActionResult {
     const st = this.st;
     const awaiting: number[] = [];
+    // claimed 只在玩家真正响应后才有键（键存在 = 已响应，值为 null = 选了过）
     const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
     for (let s = 0; s < 3; s++) {
       if (s === from) continue;
       const opts = this.claimOptions(s, tile, "discard");
       if (opts.length > 0) {
         awaiting.push(s);
-        claimed[s] = null;
       }
     }
     if (awaiting.length === 0) {
       this.advance(from);
       return { ok: true };
     }
+    st.turnDeadline = 0;
     st.pending = {
       tile,
       from,
@@ -316,6 +324,7 @@ class KawuxingEngine implements GameEngine {
     st.turn = seat;
     st.drew = false;
     st.afterGang = false;
+    st.turnDeadline = Date.now() + KW_CONFIG.discardTimeoutMs;
     this.logEvent(`${this.nameOf(seat)} 碰 ${tileLabel(tile)}`);
   }
 
@@ -344,12 +353,12 @@ class KawuxingEngine implements GameEngine {
     meld.tiles.push(tile);
     // 抢杠胡检查
     const awaiting: number[] = [];
-    const claimed: Record<number, "hu" | null> = {};
+    // 同上：不预填，键存在 = 已响应
+    const claimed: Record<number, "hu" | "peng" | "gang" | null> = {};
     for (let s = 0; s < 3; s++) {
       if (s === seat) continue;
       if (canHu([...st.hands[s], tile], this.meldsOf(s).length)) {
         awaiting.push(s);
-        claimed[s] = null;
       }
     }
     if (awaiting.length === 0) {
@@ -419,16 +428,36 @@ class KawuxingEngine implements GameEngine {
     st.phase = "over";
     st.turn = -1;
     st.pending = null;
+    st.turnDeadline = 0;
     const byText = by === "zimo" ? "自摸" : by === "qianggang" ? "抢杠胡" : "点炮胡";
     this.logEvent(`🎉 ${this.nameOf(seat)} ${byText} ${tileLabel(tile)}（${fans.join("、")}）`);
     return { ok: true };
   }
 
   onTimeout(): boolean {
-    if (!this.st.pending) return false;
-    // 未响应者视为过
-    this.resolvePending();
-    return true;
+    const st = this.st;
+    if (st.pending) {
+      // 响应超时：未响应者视为过
+      this.resolvePending();
+      return true;
+    }
+    if (st.phase === "playing" && st.turn >= 0) {
+      // 出牌超时：自动打出（优先刚摸的那张 = 手牌最后一张）
+      const seat = st.turn;
+      const hand = st.hands[seat];
+      const t = hand[hand.length - 1];
+      if (!t) return false;
+      hand.splice(hand.length - 1, 1);
+      st.discards[seat].push(t);
+      st.lastDiscard = { seat, tile: t };
+      st.drew = false;
+      st.afterGang = false;
+      st.turnDeadline = 0;
+      this.logEvent(`${this.nameOf(seat)} 超时，自动打出 ${tileLabel(t)}`);
+      this.afterDiscard(seat, t);
+      return true;
+    }
+    return false;
   }
 
   // ---------- 视图 / 持久化 ----------
@@ -451,12 +480,23 @@ class KawuxingEngine implements GameEngine {
       lastDiscard: st.lastDiscard,
       lastWin: st.lastWin,
       pendingDeadline: st.pending ? st.pending.deadline : null,
+      turnDeadline:
+        st.phase === "playing" && !st.pending && st.turn >= 0 && st.turnDeadline > 0
+          ? st.turnDeadline
+          : null,
       log: st.log.slice(-40),
     };
     if (seat === null) return base;
 
     const myMelds = this.meldsOf(seat);
     const hand = st.hands[seat] ?? [];
+    // 刚摸的牌从排序手牌中分离（前端在最右侧带间隔展示）
+    let rest = hand;
+    let drawnTile: Tile | null = null;
+    if (st.drew && st.turn === seat && hand.length > 0) {
+      drawnTile = hand[hand.length - 1];
+      rest = hand.slice(0, -1);
+    }
     let myOptions: string[] = [];
     if (st.pending && st.pending.awaiting.includes(seat) && !(seat in st.pending.claimed)) {
       myOptions = this.claimOptions(seat, st.pending.tile, st.pending.kind);
@@ -478,7 +518,8 @@ class KawuxingEngine implements GameEngine {
     return {
       ...base,
       yourSeat: seat,
-      hand: sortHand(hand),
+      hand: sortHand(rest),
+      drawnTile,
       handCounts: st.hands.map((h) => h.length),
       meldsAll: st.melds,
       discards: st.discards,
@@ -488,6 +529,7 @@ class KawuxingEngine implements GameEngine {
             from: st.pending.from,
             kind: st.pending.kind,
             myOptions,
+            deadlineMs: st.pending.deadline,
             waitSec: Math.max(0, Math.round((st.pending.deadline - Date.now()) / 1000)),
           }
         : null,
