@@ -37,8 +37,10 @@ button.primary { background: #d8a13a; color: #1c1508; font-weight: 700; }
 }
 .player.turn { border-color: #d8a13a; box-shadow: 0 0 6px #d8a13a55; }
 .player.me { background: #1c352d; }
+.player.dealer { border-color: #d8a13a; }
 .player b { font-size: 14px; }
 .player span { color: #9db8ad; font-size: 12px; }
+.lobbyhint { color: #9db8ad; font-size: 13px; margin-bottom: 8px; min-height: 16px; }
 
 .table { background: #0c1714; border-radius: 10px; padding: 10px; min-height: 110px; }
 .meldrow, .discardrow { font-size: 13px; margin: 4px 0; color: #9db8ad; }

@@ -78,24 +78,38 @@ setInterval(() => {
 function renderLobby(m) {
   enterBoard(roomCode);
   $("#claimOverlay").classList.add("hidden");
+  mySeat = m.yourSeat ?? -1;
   const el = $("#players");
   el.innerHTML = "";
   m.seats.forEach((n, i) => {
     const d = document.createElement("div");
-    d.className = "player";
-    d.innerHTML = `<b>座位${i + 1}</b><span>${n || "空位"}</span>`;
+    d.className = "player" + (i === 0 ? " dealer" : "");
+    d.innerHTML = `<b>座位${i + 1}${i === 0 ? "（庄）" : ""}</b><span>${n || "空位"}</span>`;
     el.appendChild(d);
   });
   const count = m.seats.filter(Boolean).length;
   const btn = $("#startBtn");
-  btn.classList.toggle("hidden", count < 3);
-  btn.textContent = count < 3 ? `等待玩家（${count}/3）` : "开始牌局";
+  const hint = $("#lobbyHint");
+  if (count < 3) {
+    btn.classList.add("hidden");
+    hint.textContent = `等待玩家加入（${count}/3）…`;
+  } else if (mySeat === 0) {
+    btn.classList.remove("hidden");
+    btn.textContent = "开始牌局（庄家）";
+    hint.textContent = "";
+  } else {
+    btn.classList.add("hidden");
+    hint.textContent = `等待庄家 ${m.seats[0] || "座位1"} 开局…`;
+  }
 }
 
 // ---------- 牌局 ----------
 
 function render() {
   const v = view;
+  // 牌局视图下不显示大厅开局按钮
+  $("#startBtn").classList.add("hidden");
+  $("#lobbyHint").textContent = "";
   const pl = $("#players");
   pl.innerHTML = "";
   v.players.forEach((p) => {
@@ -179,12 +193,19 @@ function renderActions() {
       const byText = view.lastWin.by === "zimo" ? "自摸" : view.lastWin.by === "qianggang" ? "抢杠胡" : "点炮胡";
       a.innerHTML = `<span class="result">${w.name} ${byText} ${tileText(view.lastWin.tile)}（${view.lastWin.fans.join("、")}）</span>`;
     }
-    if (mySeat >= 0) {
-      const b = document.createElement("button");
-      b.className = "primary";
-      b.textContent = "再来一局";
-      b.onclick = () => send({ t: "start" });
-      a.appendChild(b);
+    if (view && mySeat >= 0) {
+      // 只有下一局的庄家能开"再来一局"
+      const nextDealer = ((view.round + 1) % 3 + 3) % 3;
+      if (mySeat === nextDealer) {
+        const b = document.createElement("button");
+        b.className = "primary";
+        b.textContent = "再来一局（庄家）";
+        b.onclick = () => send({ t: "start" });
+        a.appendChild(b);
+      } else {
+        const nm = view.players[nextDealer] ? view.players[nextDealer].name : `座位${nextDealer + 1}`;
+        a.innerHTML += `<span class="dim">等待庄家 ${nm} 开局…</span>`;
+      }
     }
     return;
   }

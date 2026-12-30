@@ -111,7 +111,7 @@ export class RoomDO {
         return;
       }
       if (msg.t === "start") {
-        await this.startGame(ws);
+        await this.startGame(ws, seat);
         return;
       }
       if (msg.t === "act" && this.engine) {
@@ -174,7 +174,7 @@ export class RoomDO {
     this.broadcast();
   }
 
-  async startGame(ws: WebSocket) {
+  async startGame(ws: WebSocket, seat: number) {
     const f = GAMES[this.gameKey];
     if (!f) {
       this.sendErr(ws, `未注册的游戏：${this.gameKey}`);
@@ -189,11 +189,19 @@ export class RoomDO {
       this.sendErr(ws, `人还没齐（${joined}/${f.minPlayers}）`);
       return;
     }
-    if (this.engine && this.engine.finished()) {
+    // 只有下一局的庄家才能开局（首局庄家 = 座位1，之后按局数轮换）
+    let nextRound = this.round;
+    if (this.engine) {
       const saved: any = this.engine.save();
       this.points = (saved.st?.points ?? this.points).map((x: number) => x);
-      this.round = (saved.st?.round ?? this.round) + 1;
+      nextRound = (saved.st?.round ?? this.round) + 1;
     }
+    const nextDealer = ((nextRound % 3) + 3) % 3;
+    if (seat !== nextDealer) {
+      this.sendErr(ws, `只有庄家（${this.seats[nextDealer] || `座位${nextDealer + 1}`}）才能开局`);
+      return;
+    }
+    this.round = nextRound;
     this.engine = f.create({
       names: [...this.seats],
       points: this.points,
@@ -232,8 +240,8 @@ export class RoomDO {
   broadcast() {
     for (const ws of this.state.getWebSockets()) {
       try {
+        const seat = this.attOf(ws).seat;
         if (this.engine) {
-          const seat = this.attOf(ws).seat;
           ws.send(JSON.stringify({ t: "state", s: this.engine.view(seat >= 0 ? seat : null) }));
         } else {
           ws.send(
@@ -243,6 +251,7 @@ export class RoomDO {
               seats: this.seats,
               round: this.round,
               points: this.points,
+              yourSeat: seat,
             })
           );
         }
