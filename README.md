@@ -67,3 +67,7 @@ npm run deploy       # 部署到 Cloudflare（需要 wrangler login）
 - 一炮多响时取最先响应者
 - 断线重连按昵称匹配；牌局中断线保留座位，大厅中断线释放座位
 - 国内访问需自定义域名（workers.dev 被墙），延迟实测 150-250ms，回合制无感
+
+## License
+
+Apache-2.0，见 [LICENSE](LICENSE)。

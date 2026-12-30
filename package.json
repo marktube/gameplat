@@ -2,6 +2,7 @@
   "name": "family-games",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "家庭线上牌桌：Cloudflare Workers + Durable Objects，卡五星先行，预留多游戏与 AI 陪玩接口",
   "scripts": {
