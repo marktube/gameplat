@@ -388,8 +388,13 @@ class KawuxingEngine implements GameEngine {
     const opts: string[] = [];
     if (this.canClaimHu(seat, tile, kind, from, gangPao)) opts.push("hu");
     if (!st.liang[seat]) {
-      if (countTile(st.hands[seat], tile) >= 3) opts.push("gang");
-      else if (countTile(st.hands[seat], tile) >= 2) opts.push("peng");
+      const cnt = countTile(st.hands[seat], tile);
+      if (cnt >= 3) {
+        opts.push("gang");
+        opts.push("peng"); // 3 张时可选杠或碰
+      } else if (cnt >= 2) {
+        opts.push("peng");
+      }
     }
     return opts;
   }
