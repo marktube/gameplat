@@ -8,3 +8,4 @@ node_modules/
 .wrangler-data/
 wr-dev.log
 wr-dev.pid
+.ssh-tmp/
