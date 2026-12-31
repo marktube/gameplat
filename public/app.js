@@ -195,6 +195,7 @@ function connect(room) {
     }
     if (m.t === "lobby") { roomInfo = m.room || null; renderLobby(m); }
     if (m.t === "state") {
+      if (m.s && m.s.serverNow) serverClockOffsetMs = m.s.serverNow - Date.now();
       voiceOnState(m.s);
       view = m.s;
       roomInfo = m.room || null;
@@ -226,18 +227,26 @@ function enterBoard(room) {
 }
 
 // ---------- 倒计时 ----------
+// 每步行动统一 20 秒。deadline 是服务端 epoch，必须先用 serverNow 校准
+// 本机时钟偏差再相减，否则桌面时钟慢几十秒时倒计时会从 59s 之类开始。
+
+let serverClockOffsetMs = 0;
+
+function cdSeconds(deadlineMs) {
+  const serverNow = Date.now() + serverClockOffsetMs;
+  return Math.min(20, Math.max(0, Math.ceil((deadlineMs - serverNow) / 1000)));
+}
 
 function cdSpan(deadlineMs) {
   if (!deadlineMs) return "";
-  const s = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
-  return `<span class="cd" data-deadline="${deadlineMs}">${s}s</span>`;
+  return `<span class="cd" data-deadline="${deadlineMs}">${cdSeconds(deadlineMs)}s</span>`;
 }
 
 setInterval(() => {
   document.querySelectorAll("[data-deadline]").forEach((el) => {
     const dl = parseInt(el.dataset.deadline, 10);
     if (!dl) return;
-    el.textContent = Math.max(0, Math.ceil((dl - Date.now()) / 1000)) + "s";
+    el.textContent = cdSeconds(dl) + "s";
   });
 }, 1000);
 

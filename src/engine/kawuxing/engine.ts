@@ -640,8 +640,11 @@ class KawuxingEngine implements GameEngine {
 
   view(seat: number | null): any {
     const st = this.st;
+    const serverNow = Date.now();
     const base: any = {
       game: this.game,
+      // 前端用它校准本机时钟偏差，倒计时不直接拿服务端 epoch 减本机时间
+      serverNow,
       phase: st.phase,
       round: st.round,
       dealer: st.dealer,
@@ -736,7 +739,7 @@ class KawuxingEngine implements GameEngine {
             kind: st.pending.kind,
             myOptions,
             deadlineMs: st.pending.deadline,
-            waitSec: Math.max(0, Math.round((st.pending.deadline - Date.now()) / 1000)),
+            waitSec: Math.min(20, Math.max(0, Math.ceil((st.pending.deadline - serverNow) / 1000))),
           }
         : null,
       selfOptions,
@@ -765,6 +768,14 @@ class KawuxingEngine implements GameEngine {
       this.st.active = [0, 1, 2];
     }
     if (!this.st.active.includes(this.st.dealer)) this.st.dealer = this.st.active[0];
+    // 旧存档/异常时钟留下的过长截止时间钳到当前 20 秒窗口，避免恢复后倒计时从 59s 起
+    const now = Date.now();
+    if (this.st.turnDeadline > now + KW_CONFIG.discardTimeoutMs) {
+      this.st.turnDeadline = now + KW_CONFIG.discardTimeoutMs;
+    }
+    if (this.st.pending && this.st.pending.deadline > now + KW_CONFIG.claimTimeoutMs) {
+      this.st.pending.deadline = now + KW_CONFIG.claimTimeoutMs;
+    }
   }
 
   finished(): boolean {

@@ -1,5 +1,5 @@
 // 引擎冒烟测试：发牌数量 / 自摸计分 / save-load / 出牌推进
-import { kawuxingFactory } from "../src/engine/kawuxing/engine.ts";
+import { kawuxingFactory, KW_CONFIG } from "../src/engine/kawuxing/engine.ts";
 
 declare const process: any;
 
@@ -30,10 +30,18 @@ if (v1.drawnTile === lastTile && v1.hand.length === 13 && recombined === dealerH
   console.error(`✗ drawnTile 错误: drawn=${JSON.stringify(v1.drawnTile)} last=${lastTile} handLen=${v1.hand.length}`);
   process.exit(1);
 }
-if (v1.turnDeadline && v1.turnDeadline > Date.now() - 1000) {
-  console.log("✓ 出牌截止时间已设置（20s 窗口）");
+if (
+  KW_CONFIG.claimTimeoutMs === 20000 &&
+  KW_CONFIG.discardTimeoutMs === 20000 &&
+  v1.serverNow > 0 &&
+  v1.turnDeadline - v1.serverNow > 19000 &&
+  v1.turnDeadline - v1.serverNow <= 20000
+) {
+  console.log("✓ 出牌/响应倒计时统一 20s，视图带 serverNow 校准时钟");
 } else {
-  console.error(`✗ turnDeadline 未设置: ${v1.turnDeadline}`);
+  console.error(
+    `✗ 倒计时窗口错误: claim=${KW_CONFIG.claimTimeoutMs} discard=${KW_CONFIG.discardTimeoutMs} remaining=${v1.turnDeadline - v1.serverNow}`
+  );
   process.exit(1);
 }
 
@@ -57,6 +65,24 @@ if (JSON.stringify((e2 as any).st.points) === JSON.stringify(st.points) && (e2 a
   console.log("✓ save/load 往返正确");
 } else {
   console.error("✗ save/load 失败");
+  process.exit(1);
+}
+
+// 3b) 旧存档里 60s 的截止时间恢复时钳回 20s 窗口
+const stale = JSON.parse(JSON.stringify(e.save()));
+stale.st.phase = "playing";
+stale.st.turnDeadline = Date.now() + 60000;
+stale.st.pending = { tile: "d1", from: 0, kind: "discard", awaiting: [1], claimed: {}, deadline: Date.now() + 60000 };
+const e2b = kawuxingFactory.create({ names: [...names], points: [0, 0, 0], round: 0 });
+e2b.load(stale);
+const st2b: any = (e2b as any).st;
+if (
+  st2b.turnDeadline - Date.now() <= 20000 &&
+  st2b.pending.deadline - Date.now() <= 20000
+) {
+  console.log("✓ 旧存档过长截止时间钳回 20s");
+} else {
+  console.error(`✗ 旧存档截止时间未钳制: turn=${st2b.turnDeadline - Date.now()} pending=${st2b.pending.deadline - Date.now()}`);
   process.exit(1);
 }
 
@@ -98,8 +124,14 @@ if (!r4.ok) {
 }
 // 回归：碰窗口内，碰家的视图必须给出 myOptions 提示
 const v4: any = e4.view(opp4);
-if (v4.pending && v4.pending.myOptions.includes("peng")) {
-  console.log("✓ 碰窗口视图提示正确（myOptions 含 peng）");
+if (
+  v4.pending &&
+  v4.pending.myOptions.includes("peng") &&
+  v4.pending.deadlineMs - v4.serverNow > 19000 &&
+  v4.pending.deadlineMs - v4.serverNow <= 20000 &&
+  v4.pending.waitSec <= 20
+) {
+  console.log("✓ 碰窗口视图提示正确（myOptions 含 peng，响应倒计时 20s）");
 } else {
   console.error(`✗ 碰窗口视图提示缺失: ${JSON.stringify(v4.pending)}`);
   process.exit(1);
