@@ -15,7 +15,6 @@ let roomInfo = null;
 let selectedEl = null;
 let mySeat = -1;
 let roomCode = "";
-let myName = "";
 let reconnectTimer = null;
 let reconnectDelay = 1500;
 let pingTimer = null;
@@ -161,9 +160,8 @@ function setStatus(text) {
   if (el) el.textContent = text;
 }
 
-function connect(room, name) {
+function connect(room) {
   roomCode = room;
-  myName = name;
   stopReconnect = false;
   clearTimeout(reconnectTimer);
   clearInterval(pingTimer);
@@ -178,7 +176,7 @@ function connect(room, name) {
   ws.onopen = () => {
     reconnectDelay = 1500;
     setStatus("已连接");
-    ws.send(JSON.stringify({ t: "join", name, token }));
+    ws.send(JSON.stringify({ t: "join", token }));
     pingTimer = setInterval(() => send({ t: "ping" }), 25000);
   };
   ws.onmessage = (e) => {
@@ -212,7 +210,7 @@ function connect(room, name) {
       return;
     }
     setStatus("断线，正在重连…");
-    reconnectTimer = setTimeout(() => connect(room, name), reconnectDelay);
+    reconnectTimer = setTimeout(() => connect(room), reconnectDelay);
     reconnectDelay = Math.min(15000, Math.round(reconnectDelay * 1.6));
   };
 }
@@ -262,7 +260,7 @@ function canManageAi() {
 
 function hostLabel() {
   const r = roomInfo || {};
-  return r.hostName || (r.hostSeat >= 0 ? seatName(r.seats, r.hostSeat) : "房主");
+  return r.hostSeat >= 0 ? seatName(r.seats, r.hostSeat) : "房主";
 }
 
 function renderAiBtns() {
@@ -301,8 +299,10 @@ function startBtnText(base) {
   return r.youAreHost ? `${base}（房主）` : "代开牌局";
 }
 
+// 四座固定名（东南西北），与服务端 SEAT_NAMES 一致
+const SEAT_NAMES = ["东方不败", "南宫问天", "西门吹雪", "北冥有鱼"];
 function seatName(seats, i) {
-  return (seats && seats[i]) || `座位${i + 1}`;
+  return (seats && seats[i]) || SEAT_NAMES[i] || `座位${i + 1}`;
 }
 
 // ---------- 大厅 ----------
@@ -318,7 +318,8 @@ function renderLobby(m) {
   m.seats.forEach((n, i) => {
     const d = document.createElement("div");
     const badges = [];
-    if (i === r.hostSeat && n && n === r.hostName) badges.push("房主");
+    if (i === r.hostSeat && r.hostPresent) badges.push("房主");
+    if (r.aiSeats && r.aiSeats[i]) badges.push("AI");
     if (i === r.nextDealer) badges.push("庄");
     if (i === r.nextSittingOut) badges.push("轮空");
     if (i === mySeat) badges.push("我");
@@ -377,12 +378,12 @@ function seatPositions(v) {
   return pos;
 }
 
-// 四家头像按座位固定分配：0守岸人 1椿 2吟霖 3Tifa
+// 四家头像图按座位固定分配（角色名不显示）
 const SEAT_AVATARS = [
-  { src: "/avatars/shorekeeper.webp", name: "守岸人" },
-  { src: "/avatars/camellya.webp", name: "椿" },
-  { src: "/avatars/yinlin.webp", name: "吟霖" },
-  { src: "/avatars/tifa.webp", name: "Tifa" },
+  "/avatars/shorekeeper.webp",
+  "/avatars/camellya.webp",
+  "/avatars/yinlin.webp",
+  "/avatars/tifa.webp",
 ];
 
 function seatCard(v, seat, posName) {
@@ -392,7 +393,8 @@ function seatCard(v, seat, posName) {
       `<div class="seatmeta"><b>空位</b><span>轮空位</span></div></div>`;
   }
   const badges = [];
-  if (roomInfo && seat === roomInfo.hostSeat && p.name === roomInfo.hostName) badges.push("房主");
+  if (roomInfo && seat === roomInfo.hostSeat && roomInfo.hostPresent) badges.push("房主");
+  if (roomInfo && roomInfo.aiSeats && roomInfo.aiSeats[seat]) badges.push("AI");
   if (seat === v.dealer) badges.push("庄");
   if (p.liang) badges.push("明");
   if (roomInfo && roomInfo.autoSeats && roomInfo.autoSeats[seat]) badges.push("托管");
@@ -402,10 +404,10 @@ function seatCard(v, seat, posName) {
   const winner = v.phase === "over" && (v.lastWins || []).some((w) => w.seat === seat);
   const av = SEAT_AVATARS[seat] || SEAT_AVATARS[0];
   return `<div class="seatcard pos-${posName}${turn ? " turn" : ""}${winner ? " winner" : ""}${p.sittingOut ? " sitting" : ""}">` +
-    `<img class="avatar" src="${av.src}" alt="${escapeHtml(av.name)}" title="${escapeHtml(av.name)}">` +
+    `<img class="avatar" src="${av}" alt="">` +
     `<div class="seatmeta"><b>${escapeHtml(p.name)}</b>` +
-    `<span>${escapeHtml(av.name)} · ${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}` +
-    `${p.active && v.phase === "playing" ? ` · ${p.handCount} 张` : ""}</span></div></div>`;
+    `<span>${p.points} 分${badges.length ? " · " + badges.join(" · ") : ""}` +
+    `${p.active && v.phase === "playing" && seat !== mySeat ? ` · ${p.handCount} 张` : ""}</span></div></div>`;
 }
 
 function backsHtml(v, seat, posName) {
@@ -458,7 +460,6 @@ function renderStage(v) {
   const st = $("#stage");
   if (!st) return;
   const pos = seatPositions(v);
-  const dealerName = v.players[v.dealer] ? v.players[v.dealer].name : "";
   const turnPos = Object.keys(pos).find((k) => pos[k] === v.turn && v.phase === "playing") || "";
   const sides = ["bottom", "right", "top", "left"];
   // 按方位分组：桌面 .zone{display:contents} 保持原绝对定位；手机端 grid 分区防重叠
@@ -474,7 +475,7 @@ function renderStage(v) {
         sides.map((s) => `<span class="turnedge edge-${s}${s === turnPos ? " on" : ""}"></span>`).join("") +
         `<div class="cp-round">第 ${v.round + 1} 局</div>` +
         `<div class="cp-wall">${v.wallRemaining}</div>` +
-        `<div class="cp-sub">余牌 · 庄 ${escapeHtml(dealerName || "")}</div>` +
+        `<div class="cp-sub">余牌</div>` +
       `</div>` +
     `</div>` +
     zone("right") + zone("bottom");
@@ -492,6 +493,7 @@ function render() {
   v.players.forEach((p) => {
     const d = document.createElement("div");
     const badges = [];
+    if (roomInfo && roomInfo.aiSeats && roomInfo.aiSeats[p.seat]) badges.push("AI");
     if (p.seat === v.dealer) badges.push("庄");
     if (p.liang) badges.push("明");
     if (p.sittingOut) badges.push("轮空");
@@ -856,16 +858,7 @@ function setDebug(on) {
 
 // ---------- 启动 ----------
 
-function readName() {
-  const name = $("#name").value.trim().slice(0, 12);
-  if (!name) { alert("先填昵称"); return null; }
-  localStorage.setItem("gameplat:name", name);
-  return name;
-}
-
 $("#createBtn").onclick = async () => {
-  const name = readName();
-  if (!name) return;
   try {
     const r = await fetch("/api/newroom");
     if (!r.ok) throw new Error("newroom failed");
@@ -873,7 +866,7 @@ $("#createBtn").onclick = async () => {
     if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code || "")) throw new Error("bad code");
     history.replaceState(null, "", "?room=" + encodeURIComponent(code));
     enterBoard(code);
-    connect(code, name);
+    connect(code);
   } catch {
     alert("创建房间失败，请重试");
   }
@@ -885,11 +878,9 @@ $("#joinBtn").onclick = () => {
     alert("房间号是 6 位（旧房间 4 位也可，不含 0/1/2/I/L/O）");
     return;
   }
-  const name = readName();
-  if (!name) return;
   history.replaceState(null, "", "?room=" + encodeURIComponent(code));
   enterBoard(code);
-  connect(code, name);
+  connect(code);
 };
 
 $("#startBtn").onclick = () => send({ t: "start" });
@@ -898,5 +889,3 @@ const params = new URLSearchParams(location.search);
 if (params.get("room")) {
   $("#room").value = params.get("room").toUpperCase();
 }
-const savedName = localStorage.getItem("gameplat:name");
-if (savedName) $("#name").value = savedName;

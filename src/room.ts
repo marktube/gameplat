@@ -13,6 +13,8 @@ interface Env {
 }
 
 const SEAT_COUNT = 4;
+/** 四座固定名（东南西北，与出牌轮转/相对方位一致：下家=南、对家=西、上家=北） */
+export const SEAT_NAMES = ["东方不败", "南宫问天", "西门吹雪", "北冥有鱼"];
 const MAX_CONNECTIONS = 16;
 const MAX_MESSAGE_BYTES = 4096;
 
@@ -35,8 +37,8 @@ export class RoomDO {
   aiDueAt = 0;
   /** 房主座位（创建房间者）；-1 = 尚无房主。AI 永不为房主 */
   hostSeat = -1;
-  /** 房主昵称：座位被新人占用时凭此区分，新入座者不继承房主 */
-  hostName: string | null = null;
+  /** 房主令牌：固定名公开可冒充，房主身份只认令牌（新占座者不继承） */
+  hostToken: string | null = null;
   engine: GameEngine | null = null;
   /** 对局记录（供后续强化学习训练）：每步一条，含行动前全状态快照 */
   records: any[] = [];
@@ -70,11 +72,18 @@ export class RoomDO {
       this.aiSeats = pad(meta.aiSeats, false).map(Boolean);
       this.autoSeats = pad(meta.autoSeats, false).map(Boolean);
       this.hostSeat = Number.isInteger(meta.hostSeat) ? meta.hostSeat : -1;
-      this.hostName = typeof meta.hostName === "string" ? meta.hostName : null;
-      // 旧房间迁移：无房主记录时取首位真人座位为房主（创建者通常坐首位）
+      this.hostToken = typeof meta.hostToken === "string" ? meta.hostToken : null;
+      // 旧房间迁移：座位名统一改为固定名；无房主令牌时仅当旧 hostName 与房主座
+      // 旧昵称一致才取该座令牌（占座新人不得继承；离座已清则身份不可恢复，他人可代开）
+      const legacyHostOk = this.hostSeat >= 0 &&
+        typeof meta.hostName === "string" && meta.hostName === this.seats[this.hostSeat];
+      this.seats = this.seats.map((n, i) => (n !== null ? SEAT_NAMES[i] : null));
       if (this.hostSeat < 0) {
         const first = this.seats.findIndex((n, i) => n !== null && !this.aiSeats[i]);
-        if (first >= 0) { this.hostSeat = first; this.hostName = this.seats[first]; }
+        if (first >= 0) this.hostSeat = first;
+      }
+      if (!this.hostToken && this.hostSeat >= 0 && (legacyHostOk || !("hostName" in meta))) {
+        this.hostToken = this.seatTokens[this.hostSeat] ?? null;
       }
       this.round = meta.round ?? 0;
       this.points = pad(meta.points, 0);
@@ -86,6 +95,10 @@ export class RoomDO {
       const f = GAMES[this.gameKey];
       if (f) {
         const st = saved.st ?? {};
+        // 旧存档引擎名统一固定名（load 会用 saved.names 覆盖，先就地规范化）
+        if (Array.isArray(saved.names)) {
+          saved.names = pad(saved.names, null).map((n: any, i: number) => (n !== null ? SEAT_NAMES[i] : null));
+        }
         this.engine = f.create({
           names: pad(saved.names ?? this.seats, null),
           points: pad(st.points ?? this.points, 0),
@@ -118,7 +131,7 @@ export class RoomDO {
         aiSeats: this.aiSeats,
         autoSeats: this.autoSeats,
         hostSeat: this.hostSeat,
-        hostName: this.hostName,
+        hostToken: this.hostToken,
         round: this.round,
         points: this.points,
       },
@@ -218,7 +231,7 @@ export class RoomDO {
           return;
         }
         if (msg.t === "join") {
-          await this.join(ws, msg.name, msg.token);
+          await this.join(ws, msg.token);
           return;
         }
         if (seat < 0) {
@@ -294,7 +307,7 @@ export class RoomDO {
             this.aiSeats[i] = false; this.autoSeats[i] = false;
           }
         }
-        this.hostSeat = -1; this.hostName = null;
+        this.hostSeat = -1; this.hostToken = null;
       }
       await this.persist();
       this.broadcast();
@@ -312,8 +325,7 @@ export class RoomDO {
     });
   }
 
-  async join(ws: WebSocket, rawName: unknown, rawToken: unknown) {
-    const name = (typeof rawName === "string" ? rawName : "").trim().slice(0, 12) || "玩家";
+  async join(ws: WebSocket, rawToken: unknown) {
     const token = typeof rawToken === "string" ? rawToken.slice(0, 64) : "";
 
     // 同一连接重复 join：不重复占座
@@ -325,25 +337,21 @@ export class RoomDO {
     }
 
     let seat = -1;
-    // 1) 令牌验身：接管原座位（换设备/切网重连），踢掉旧连接
+    let returning = false; // 凭令牌回原座（托管状态保留）
+    // 1) 座位令牌验身：接管原座位（换设备/切网重连），踢掉旧连接。
+    //    固定名公开，不再作身份判断（防凭名字冒充接管看手牌）。
     if (token) {
       const idx = this.seatTokens.indexOf(token);
-      if (idx >= 0 && this.seats[idx] !== null) seat = idx;
-    }
-    // 2) 同名重连（令牌丢失时）：仅大厅/一局结束时允许；牌局进行中只认令牌，
-    //    防攻击者凭公开昵称在目标断线时冒充接管看手牌
-    if (seat < 0 && (!this.engine || this.engine.finished())) {
-      const idx = this.seats.findIndex((n, i) => n === name && !this.aiSeats[i]);
-      if (idx >= 0) {
-        if (this.hasLive(idx, ws)) {
-          this.sendErr(ws, `昵称「${name}」已在房间中，换个昵称或用原来的设备重连`, true);
-          try {
-            ws.close(4002, "name in use");
-          } catch {}
-          return;
-        }
+      if (idx >= 0 && this.seats[idx] !== null && !this.aiSeats[idx]) {
         seat = idx;
+        returning = true;
       }
+    }
+    // 2) 房主令牌：大厅离座后座位令牌已清，凭房主令牌回房恢复房主身份
+    //    （原座空着回原座；已被新人占则坐空位，房主身份随人走）
+    const isReturningHost = !!token && !!this.hostToken && token === this.hostToken;
+    if (seat < 0 && isReturningHost) {
+      seat = this.seats[this.hostSeat] === null ? this.hostSeat : this.seats.indexOf(null);
     }
     // 3) 新玩家占空位
     if (seat < 0) seat = this.seats.indexOf(null);
@@ -362,12 +370,18 @@ export class RoomDO {
         } catch {}
       }
     }
-    if (this.seats[seat] !== name) this.autoSeats[seat] = false; // 新入座者不继承托管
-    // 首位真人入座即房主（创建房间者）；已有房主时新人（含占房主旧座）不继承
-    if (this.hostSeat < 0) { this.hostSeat = seat; this.hostName = name; }
-    this.seats[seat] = name;
+    if (!returning) this.autoSeats[seat] = false; // 新入座者不继承托管
+    this.seats[seat] = SEAT_NAMES[seat];
     this.aiSeats[seat] = false;
     this.seatTokens[seat] = crypto.randomUUID();
+    // 首位真人入座即房主（创建房间者）；房主凭令牌回来时同步新令牌
+    if (this.hostSeat < 0) {
+      this.hostSeat = seat;
+      this.hostToken = this.seatTokens[seat];
+    } else if (isReturningHost) {
+      this.hostSeat = seat;
+      this.hostToken = this.seatTokens[seat];
+    }
     (ws as any).serializeAttachment({ seat });
     await this.persist();
     this.sendJoined(ws, seat);
@@ -386,10 +400,15 @@ export class RoomDO {
    * - 只有三人：全员上场，无人轮空
    * - 庄家按座位顺序轮换到下一位上场玩家
    */
-  /** seat 是否房主本人（座位+昵称双认，新占座者不算） */
+  /** seat 是否房主本人（座位+令牌双认，新占座者不算） */
   isHost(seat: number): boolean {
     return seat >= 0 && seat === this.hostSeat && !this.aiSeats[seat] &&
-      this.seats[seat] !== null && this.seats[seat] === this.hostName;
+      !!this.hostToken && this.seatTokens[seat] === this.hostToken;
+  }
+
+  /** 房主固定名（广播/报错用） */
+  hostLabel(): string {
+    return this.hostSeat >= 0 ? SEAT_NAMES[this.hostSeat] : "房主";
   }
 
   /** 房主是否在线（在座且有活连接） */
@@ -450,7 +469,7 @@ export class RoomDO {
     // 房主开局（庄家只决定先手/轮空）；房主离线/离座时其他真人可代开，避免卡死。
     // 房主本局轮空也可开局。
     if (!this.isHost(seat) && this.hostOnline()) {
-      this.sendErr(ws, `只有房主（${this.hostName || "房主"}）才能开局`);
+      this.sendErr(ws, `只有房主（${this.hostLabel()}）才能开局`);
       return;
     }
     if (this.aiSeats[seat]) {
@@ -486,7 +505,7 @@ export class RoomDO {
       return;
     }
     if (!this.isHost(seat) && this.hostOnline()) {
-      this.sendErr(ws, `只有房主（${this.hostName || "房主"}）才能加入/移除 AI`);
+      this.sendErr(ws, `只有房主（${this.hostLabel()}）才能加入/移除 AI`);
       return;
     }
     if (add) {
@@ -495,8 +514,7 @@ export class RoomDO {
         this.sendErr(ws, "房间已满，没有空位给 AI");
         return;
       }
-      const names = ["🤖AI小狐", "🤖AI小猫", "🤖AI小狗", "🤖AI小熊"];
-      this.seats[empty] = names.find((n) => !this.seats.includes(n)) ?? "🤖AI";
+      this.seats[empty] = SEAT_NAMES[empty]; // AI 亦用座位固定名，靠 AI 徽章区分
       this.aiSeats[empty] = true;
       this.autoSeats[empty] = false;
       this.seatTokens[empty] = null;
@@ -651,7 +669,7 @@ export class RoomDO {
       nextDealer: info.dealer, nextSittingOut: info.sittingOut,
       activeNext: info.activeNext, dealerOnline: info.dealerOnline,
       canStart: info.canStart,
-      hostSeat: this.hostSeat, hostName: this.hostName,
+      hostSeat: this.hostSeat, hostPresent: this.isHost(this.hostSeat),
       hostOnline: this.hostOnline(), youAreHost: this.isHost(seat),
     };
   }

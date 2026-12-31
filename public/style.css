@@ -1011,3 +1011,35 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
   .meldcorner .tile.mini { width: 13px; height: 17px; }
   .seatcard .avatar { width: 18px; height: 18px; }
 }
+
+/* ===== 2026-12-31 桌面座位卡收窄（固定名四字，贴合内容，不遮牌背条）===== */
+@media (min-width: 901px) {
+  .seatcard { width: fit-content; max-width: 172px; padding: 5px 9px 5px 5px; gap: 7px; }
+  .seatcard.pos-right { padding: 5px 5px 5px 9px; }
+  .seatcard.pos-left, .seatcard.pos-right { max-width: 168px; }
+  .seatcard.pos-bottom, .seatcard.pos-top { max-width: 196px; }
+  .seatcard .avatar { width: 40px; height: 40px; }
+  .seatmeta b { font-size: 15px; }
+  .seatmeta span { font-size: 12px; }
+  /* 牌背条让出座位卡宽度 */
+  .backs.pos-left { left: max(186px, 13%); }
+  .backs.pos-right { right: max(186px, 13%); }
+  .finalhand.pos-left { left: max(186px, 12.5%); }
+  .finalhand.pos-right { right: max(186px, 12.5%); }
+}
+@media (min-width: 901px) and (max-width: 1320px) {
+  .seatcard.pos-left, .seatcard.pos-right { max-width: 158px; }
+  .backs.pos-left { left: max(172px, 12%); }
+  .backs.pos-right { right: max(172px, 12%); }
+  .finalhand.pos-left { left: max(172px, 12%); }
+  .finalhand.pos-right { right: max(172px, 12%); }
+}
+
+/* debug 三栏窄中列：座位卡/牌背同样收窄防遮（特异性对齐 body.debug 旧规则） */
+@media (min-width: 901px) {
+  body.debug .seatcard.pos-left, body.debug .seatcard.pos-right { max-width: 150px; }
+  body.debug .backs.pos-left { left: max(164px, 12%); }
+  body.debug .backs.pos-right { right: max(164px, 12%); }
+  body.debug .finalhand.pos-left { left: max(164px, 12%); }
+  body.debug .finalhand.pos-right { right: max(164px, 12%); }
+}

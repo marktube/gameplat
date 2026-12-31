@@ -83,8 +83,9 @@ await join(room, ws[1], "乙");
 await join(room, ws[2], "丙");
 await join(room, ws[3], "丁");
 assert(
-  JSON.stringify(room.seats) === JSON.stringify(["甲", "乙", "丙", "丁"]),
-  "四人入座 0-3",
+  JSON.stringify(room.seats) ===
+    JSON.stringify(["东方不败", "南宫问天", "西门吹雪", "北冥有鱼"]),
+  "四人入座 0-3，座位固定名（东南西北）",
   room.seats
 );
 const tokens = ws.map((w) => w.last("joined")?.token);
@@ -96,19 +97,20 @@ const ws5 = new FakeWS();
 await join(room, ws5, "戊");
 assert(ws5.last("err")?.fatal === true && ws5.closedCode === 4002, "第五人被拒（房间已满）");
 
-// 同名在线串号被拒；同一连接重复 join 不占新座
+// 满员后凭固定名也进不来（名字不作身份）；同一连接重复 join 不占新座
 const wsDup = new FakeWS();
 (room.state as any).acceptWebSocket(wsDup);
 await join(room, wsDup, "甲");
-assert(wsDup.last("err")?.fatal === true, "同名在线加入被拒");
+assert(wsDup.last("err")?.fatal === true, "满员凭固定名加入被拒（只认令牌）");
 await join(room, ws[0], "甲");
 assert(room.seats.filter(Boolean).length === 4, "同一连接重复 join 不重复占座");
 
 // 房主开局：首位入座甲为房主，非房主乙开局被拒；房主开局后四号位轮空
-assert(room.hostSeat === 0 && room.hostName === "甲", "首位入座者为房主");
+assert(room.hostSeat === 0 && room.isHost(0), "首位入座者为房主");
 assert(ws[0].last("lobby")?.room?.youAreHost === true &&
   ws[1].last("lobby")?.room?.youAreHost === false &&
-  ws[1].last("lobby")?.room?.hostName === "甲", "房主身份广播（youAreHost/hostName）");
+  ws[1].last("lobby")?.room?.hostPresent === true &&
+  !("hostToken" in (ws[1].last("lobby")?.room ?? {})), "房主身份广播（youAreHost/hostPresent，不泄令牌）");
 await send(room, ws[1], { t: "start" });
 assert((ws[1].last("err")?.msg || "").includes("房主"), "非房主开局被拒");
 await send(room, ws[0], { t: "start" });
@@ -183,6 +185,8 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   await send(r3, h, { t: "addai" });
   assert(r3.aiSeats.filter(Boolean).length === 2 && r3.seats.every(Boolean),
     "房主加入 AI 凑满四人", r3.seats);
+  assert(r3.seats[2] === "西门吹雪" && r3.seats[3] === "北冥有鱼",
+    "AI 座位亦用固定名", r3.seats);
   await send(r3, h, { t: "addai" });
   assert((h.last("err")?.msg || "").includes("已满"), "满员时加 AI 被拒");
   // 庄家移除一个 AI 再加回
@@ -221,7 +225,7 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
     break; // 回到主人回合
   }
   const vEnd = h.last("state")?.s;
-  const aiDiscarded = (vEnd?.log || []).some((l: string) => l.includes("AI") && l.includes("打出"));
+  const aiDiscarded = (vEnd?.log || []).some((l: string) => l.includes("西门吹雪") && l.includes("打出"));
   assert(aiDiscarded, "AI 自动出牌（拿什么打什么）", vEnd?.log?.slice(-4));
   // AI 自摸自动判定：构造 AI 听牌且摸到胡牌
   const eng3: any = r3.engine;
@@ -273,7 +277,8 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   await join(r4, a, "房主甲");
   await join(r4, b, "乙");
   await join(r4, c, "丙");
-  assert(r4.hostSeat === 0 && r4.isHost(0) && !r4.isHost(1), "房主身份 seat+name 双认");
+  assert(r4.hostSeat === 0 && r4.isHost(0) && !r4.isHost(1), "房主身份 seat+令牌双认");
+  const hostToken = a.last("joined")?.token;
   // 房主大厅断线离座 → 新人占旧座不继承；乙可代管 AI、可代开
   a.close();
   await r4.webSocketClose(a as any);
@@ -287,14 +292,32 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   assert(r4.aiSeats.filter(Boolean).length === 1, "房主离线时真人可代管 AI");
   await send(r4, b, { t: "start" });
   assert(!!b.last("state")?.s, "房主离线时真人可代开");
-  // 房主凭同名同座回来恢复身份（局末新人离座后）
+  // 房主凭令牌回来恢复身份（局末新人离座后）；无令牌冒充固定名不恢复
   (r4.engine as any).st.phase = "over";
   d.close();
   await r4.webSocketClose(d as any);
+  const fake = new FakeWS();
+  (r4.state as any).acceptWebSocket(fake);
+  await join(r4, fake, "东方不败");
+  assert(fake.last("joined")?.seat === 0 && !r4.isHost(0), "无令牌占房主座不恢复房主身份");
+  fake.close();
+  await r4.webSocketClose(fake as any);
   const a2 = new FakeWS();
   (r4.state as any).acceptWebSocket(a2);
-  await join(r4, a2, "房主甲");
-  assert(a2.last("joined")?.seat === 0 && r4.isHost(0), "房主同名同座回来恢复房主身份");
+  await join(r4, a2, "", hostToken);
+  assert(a2.last("joined")?.seat === 0 && r4.isHost(0), "房主凭令牌回来恢复房主身份");
+  // 占座新人凭自己令牌重连不得夺房主：房主离座→新人占座→新人重连→仍非房主
+  a2.close();
+  await r4.webSocketClose(a2 as any);
+  const e = new FakeWS();
+  (r4.state as any).acceptWebSocket(e);
+  await join(r4, e, "");
+  const eToken = e.last("joined")?.token;
+  assert(e.last("joined")?.seat === 0 && !r4.isHost(0), "新人占房主座非房主");
+  const e2 = new FakeWS();
+  (r4.state as any).acceptWebSocket(e2);
+  await join(r4, e2, "", eToken);
+  assert(e2.last("joined")?.seat === 0 && !r4.isHost(0), "占座新人凭自己令牌重连不夺房主");
 }
 
 console.log("\n房间管理测试全部通过");
