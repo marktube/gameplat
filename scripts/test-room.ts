@@ -482,4 +482,49 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
       "房主离线非房主代开下一副", np);
   }
 
+// 显式退出房间（2027-01-01 Chao 实机：卡五星结算无退出按钮）：
+// 大厅/结算释放座位与令牌；掼蛋副间 over 显式退出也释放（断线则保留）；
+// 对局中退出保留座位与令牌可接回。
+{
+  const { room: rl } = makeRoom();
+  const l0 = new FakeWS(); const l1 = new FakeWS();
+  for (const w of [l0, l1]) (rl.state as any).acceptWebSocket(w);
+  await send(rl, l0, { t: "join", token: "", game: "guandan" });
+  await send(rl, l1, { t: "join", token: "", game: "guandan" });
+  await send(rl, l0, { t: "addai" });
+  await send(rl, l0, { t: "addai" });
+  await send(rl, l0, { t: "start" });
+  const tok1 = rl.seatTokens[1];
+  await send(rl, l1, { t: "leave" });
+  assert(rl.seats[1] !== null && rl.seatTokens[1] === tok1, "掼蛋对局中退出保留座位与令牌");
+  // 托管跑完一副到 over，再显式退出 → 释放
+  const l1b = new FakeWS();
+  (rl.state as any).acceptWebSocket(l1b);
+  await send(rl, l1b, { t: "join", token: tok1 || "", game: "guandan" });
+  await send(rl, l0, { t: "auto", on: true });
+  await send(rl, l1b, { t: "auto", on: true });
+  let n = 0;
+  while (l0.last("state")?.s?.phase === "playing" && n < 3000) {
+    rl.aiDueAt = 0;
+    await rl.alarm();
+    n++;
+  }
+  assert(l0.last("state")?.s?.phase === "over", "退出测试：跑完一副到 over");
+  await send(rl, l1b, { t: "leave" });
+  assert(rl.seats[1] === null && rl.seatTokens[1] === null, "掼蛋结算显式退出释放座位与令牌");
+  await send(rl, l0, { t: "leave" });
+  assert(rl.seats[0] === null && rl.hostSeat === -1, "最后真人退出后房间重置（清 AI/房主）");
+}
+{
+  // 卡五星大厅退出释放
+  const { room: rk } = makeRoom();
+  const k0 = new FakeWS();
+  (rk.state as any).acceptWebSocket(k0);
+  await send(rk, k0, { t: "join", token: "", game: "kawuxing" });
+  assert(rk.seats[0] !== null, "卡五星大厅入座");
+  await send(rk, k0, { t: "leave" });
+  assert(rk.seats[0] === null && rk.seatTokens[0] === null && rk.hostSeat === -1,
+    "卡五星大厅退出释放座位与令牌");
+}
+
 console.log("\n房间管理测试全部通过");

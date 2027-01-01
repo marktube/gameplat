@@ -423,6 +423,7 @@ function renderActions() {
     pill.textContent = "等待开局";
     pill.classList.remove("ok");
     playBtn.disabled = true; passBtn.disabled = true; hintBtn.disabled = true;
+    passBtn.classList.remove("primary");
     return;
   }
   if (view.phase === "tribute" || view.phase === "return") {
@@ -430,6 +431,7 @@ function renderActions() {
     playBtn.textContent = view.phase === "tribute" ? "确认进贡" : "确认还贡";
     playBtn.disabled = !(mine && sel.length === 1);
     passBtn.classList.add("hidden");
+    passBtn.classList.remove("primary");
     hintBtn.classList.add("hidden");
     pill.textContent = mine
       ? (sel.length === 1 ? `已选 ${sel[0]}，点确认` : (view.phase === "tribute" ? "选一张最大牌进贡" : "选一张 ≤10 还贡"))
@@ -443,6 +445,7 @@ function renderActions() {
   hintBtn.classList.remove("hidden");
   if (view.phase === "over" || view.phase === "matchOver") {
     playBtn.disabled = true; passBtn.disabled = true; hintBtn.disabled = true;
+    passBtn.classList.remove("primary");
     pill.textContent = view.phase === "over" ? "本副结束" : "整场结束";
     pill.classList.remove("ok");
     cd.innerHTML = view.phase === "over" ? cdHtml : "";
@@ -450,16 +453,26 @@ function renderActions() {
   }
   // playing
   const myTurn = !!view.myTurn;
-  playBtn.disabled = !(myTurn && sel.length > 0);
+  // 没有比上家大的牌（引擎 hint=null 且可过）：出牌明确禁用、不出高亮，
+  // 避免选了牌出牌按钮亮起、点了才被服务端拒绝的误解（2027-01-01 实机反馈）
+  const noBeat = myTurn && view.canPass && !view.hint;
+  playBtn.disabled = !(myTurn && sel.length > 0) || noBeat;
+  playBtn.title = noBeat ? "没有比上家大的牌，点「不出」过牌" : "";
   passBtn.disabled = !(myTurn && view.canPass);
+  passBtn.classList.toggle("primary", noBeat);
   hintBtn.disabled = !myTurn;
-  if (sel.length > 0) {
+  if (noBeat) {
+    pill.textContent = sel.length > 0
+      ? "压不过，所选出不了，点「不出」"
+      : "压不过，点「不出」过牌";
+    pill.classList.add("ok");
+  } else if (sel.length > 0) {
     pill.textContent = roughLabel(sel);
     pill.classList.add("ok");
   } else if (myTurn) {
     pill.textContent = view.hint
       ? `轮到你 · 可出${view.hint.combo ? view.hint.combo.label : ""}`
-      : (view.canPass ? "压不过上家，建议不出" : "轮到你领出");
+      : (view.canPass ? "压不过上家，点「不出」过牌" : "轮到你领出");
     pill.classList.add("ok");
   } else {
     const me = view.players[mySeat];
@@ -567,7 +580,7 @@ function renderSettle() {
         `${view.phase === "over" && deadline ? `<span class="dim"><span data-deadline="${deadline}">${cdSeconds(deadline)}s</span> 后自动开</span>` : ""}`
       : `<span class="dim">等待房主（${escapeHtml(hostLabel())}）${view.phase === "matchOver" ? "再来一场" : "开下一副"}` +
         `${view.phase === "over" && deadline ? `，<span data-deadline="${deadline}">${cdSeconds(deadline)}s</span> 后自动开` : ""}…</span>`) +
-    `<button id="viewBtn">查看牌桌</button><a class="back" href="/">返回大厅</a></div>`;
+    `<button id="viewBtn">查看牌桌</button><a class="back" href="/" data-leave>退出房间</a></div>`;
   ov.classList.remove("hidden");
   const nb = $("#nextBtn");
   if (nb) nb.onclick = () => send({ t: "act", type: "next" });
@@ -672,6 +685,20 @@ $("#hintBtn").addEventListener("click", () => {
   renderActions();
 });
 $("#passBtn").addEventListener("click", () => send({ t: "act", type: "pass" }));
+// 退出房间回大厅（与卡五星一致）：大厅/结算释放座位与令牌；
+// 对局中保留座位与令牌，凭房间号重新加入可接回。
+document.addEventListener("click", (e) => {
+  const a = e.target.closest ? e.target.closest("[data-leave]") : null;
+  if (!a) return;
+  e.preventDefault();
+  const playing = view && ["playing", "tribute", "return"].includes(view.phase);
+  if (playing && !confirm("牌局进行中，退出后座位保留，凭房间号重新加入可接回。确定退出？")) return;
+  send({ t: "leave" });
+  stopReconnect = true;
+  if (!playing) sessionStorage.removeItem(`gameplat:${roomCode}:token`);
+  if (ws) { ws.onclose = null; try { ws.close(); } catch {} }
+  location.href = "/";
+});
 $("#playBtn").addEventListener("click", () => {
   if (!view) return;
   const cards = selectedCodes();

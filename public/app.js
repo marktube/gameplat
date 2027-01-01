@@ -603,6 +603,11 @@ function renderActions() {
       } else {
         a.innerHTML += `<span class="dim">房主：${escapeHtml(hostLabel())}，等待房主开局…（下一局庄家：${escapeHtml(seatName(seats, r.nextDealer))}${mySeat === r.nextSittingOut ? "，你下一局轮空" : ""}）</span>`;
       }
+      const lb = document.createElement("button");
+      lb.className = "leavebtn";
+      lb.textContent = "退出房间";
+      lb.onclick = leaveRoom;
+      a.appendChild(lb);
     }
     return;
   }
@@ -932,6 +937,19 @@ $("#joinBtn").onclick = async () => {
 };
 
 $("#startBtn").onclick = () => send({ t: "start" });
+
+// 退出房间回大厅（与掼蛋一致）：大厅/结算释放座位与令牌；
+// 牌局进行中保留座位与令牌，凭房间号重新加入可接回。
+function leaveRoom() {
+  const playing = view && view.phase === "playing";
+  if (playing && !confirm("牌局进行中，退出后座位保留，凭房间号重新加入可接回。确定退出？")) return;
+  send({ t: "leave" });
+  stopReconnect = true;
+  if (!playing && roomCode) sessionStorage.removeItem(`gameplat:${roomCode}:token`);
+  if (ws) { ws.onclose = null; try { ws.close(); } catch {} }
+  location.href = "/";
+}
+$("#leaveBtn").onclick = leaveRoom;
 
 const params = new URLSearchParams(location.search);
 if (params.get("game")) selectGame(params.get("game"));

@@ -253,3 +253,10 @@ button:disabled { opacity: .45; }
 }
 
 .tributecard { background: #172c26; }
+
+/* 操作行不换行：提示胶囊可省略，按钮始终一行（无大牌时不出高亮不出行） */
+@media (max-width: 640px) {
+  .actions { flex-wrap: nowrap; }
+  .hintpill { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions button { white-space: nowrap; flex: none; }
+}

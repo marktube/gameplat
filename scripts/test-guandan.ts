@@ -638,4 +638,60 @@ function openNextWithSeed(e: any, wantPhase: string): any {
   );
 }
 
+// 回归（2027-01-01 Chao 实机）：没有比上家大的牌时——可正常过牌、
+// hint=null 且 canPass=true（前端据此禁用出牌/高亮不出）；有炸弹/同花顺/
+// 四大天王时可压任意普通牌型；领出任意合法牌型可出。
+{
+  const { e, st } = setup(
+    [
+      ["SK", "HK", "S3"],
+      ["S8", "H8", "S4", "H4"], // 无大过对K的牌（对8/对4）
+      ["S6", "H6", "C6", "D6", "S7"], // 四张6炸弹
+      ["S9", "S10", "SJ", "SQ", "SK", "S3"], // 黑桃同花顺
+    ],
+    0
+  );
+  check("回归：领出对K", e.action(0, { type: "play", cards: ["SK", "HK"] }).ok && st.turn === 1);
+  const v1: any = e.view(1);
+  check(
+    "回归：无大牌时 hint=null、canPass=true",
+    v1.myTurn === true && v1.hint === null && v1.canPass === true,
+    JSON.stringify({ hint: v1.hint, canPass: v1.canPass })
+  );
+  check("回归：无大牌时出小对被拒", !e.action(1, { type: "play", cards: ["S8", "H8"] }).ok);
+  check("回归：无大牌时可正常过牌", e.action(1, { type: "pass" }).ok && st.turn === 2);
+  const v2: any = e.view(2);
+  check(
+    "回归：有炸弹时 hint 给炸弹",
+    v2.hint?.combo?.bombTier > 0 && v2.canPass === true,
+    JSON.stringify(v2.hint)
+  );
+  check(
+    "回归：四张炸弹压对K",
+    e.action(2, { type: "play", cards: ["S6", "H6", "C6", "D6"] }).ok && st.turn === 3
+  );
+  check(
+    "回归：同花顺压四张炸弹",
+    e.action(3, { type: "play", cards: ["S9", "S10", "SJ", "SQ", "SK"] }).ok
+  );
+}
+{
+  const { e, st } = setup(
+    [["SA", "HA", "S3"], ["RJ", "RJ", "BJ", "BJ", "S4"], ["S6", "S7"], ["S8", "S9"]],
+    0
+  );
+  e.action(0, { type: "play", cards: ["SA", "HA"] });
+  check(
+    "回归：四大天王压对A",
+    e.action(1, { type: "play", cards: ["RJ", "RJ", "BJ", "BJ"] }).ok && st.turn === 2
+  );
+  e.action(2, { type: "pass" });
+  e.action(3, { type: "pass" });
+  e.action(0, { type: "pass" });
+  check("回归：一圈过后天王出牌者领出", st.turn === 1 && st.lastPlay === null);
+  const v: any = e.view(1);
+  check("回归：领出 canPass=false、hint 有牌", v.canPass === false && v.hint !== null);
+  check("回归：领出任意合法单张可出", e.action(1, { type: "play", cards: ["S4"] }).ok);
+}
+
 console.log(`\n掼蛋引擎测试全部通过（${passed} 项）`);

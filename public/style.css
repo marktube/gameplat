@@ -411,6 +411,7 @@ body:not(.debug) #players, body:not(.debug) #log { display: none !important; }
 }
 .autobtn { min-height: 40px; padding: 8px 14px; font-size: 15px; border-radius: 10px; }
 .autobtn.auto-on { box-shadow: 0 0 10px #d8a13a88; }
+.leavebtn { min-height: 40px; padding: 8px 12px; font-size: 14px; border-radius: 10px; white-space: nowrap; }
 
 /* 整体高度预算：顶部条 + 牌桌(弹性) + 操作 + 手牌 ≤ 100dvh，不滚动看手牌 */
 body { padding: 8px 12px; }
@@ -685,7 +686,7 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
   #roomTag { font-size: 13px; letter-spacing: 1px; white-space: nowrap; }
   .connstatus { font-size: 10px; margin: 0; white-space: nowrap; }
   #startBtn { padding: 5px 10px; font-size: 13px; white-space: nowrap; }
-  .autobtn, .voicebtn, .debugbtn {
+  .autobtn, .voicebtn, .debugbtn, .leavebtn {
     min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 13px; white-space: nowrap;
   }
   .voicebtn, .debugbtn { font-size: 16px; }
@@ -1056,3 +1057,9 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
 a.gamecard:hover { border-color: #d8a13a; }
 button.gamecard { cursor: pointer; font: inherit; text-align: center; align-items: center; }
 button.gamecard:hover { border-color: #d8a13a; }
+
+/* 手机顶栏加退出按钮后防挤压：连接状态让位（房间号/托管/语音/退出优先） */
+@media (max-width: 640px) {
+  #board .topbar .connstatus { display: none; }
+  #board .topbar .leavebtn { padding: 4px 7px; }
+}

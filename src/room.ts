@@ -255,6 +255,10 @@ export class RoomDO {
           this.sendErr(ws, "请先加入房间");
           return;
         }
+        if (msg.t === "leave") {
+          await this.leaveRoom(ws, seat);
+          return;
+        }
         if (msg.t === "addai" || msg.t === "removeai") {
           await this.manageAi(ws, seat, msg.t === "addai");
           return;
@@ -316,28 +320,47 @@ export class RoomDO {
     return this.enqueue(() => this.handleDisconnect(ws));
   }
 
+  // 释放座位与令牌；无真人在座（全空或仅剩 AI）则房间重置：
+  // 清 AI、重置房主，新房间首位真人即房主
+  async releaseSeat(seat: number) {
+    this.seats[seat] = null;
+    this.seatTokens[seat] = null;
+    this.aiSeats[seat] = false;
+    this.autoSeats[seat] = false;
+    if (this.seats.every((n, i) => n === null || this.aiSeats[i])) {
+      for (let i = 0; i < SEAT_COUNT; i++) {
+        if (this.aiSeats[i]) {
+          this.seats[i] = null; this.seatTokens[i] = null;
+          this.aiSeats[i] = false; this.autoSeats[i] = false;
+        }
+      }
+      this.hostSeat = -1; this.hostToken = null;
+    }
+    await this.persist();
+    this.broadcast();
+  }
+
   async handleDisconnect(ws: WebSocket) {
     await this.ensureLoaded();
     const seat = this.attOf(ws).seat;
     // 大厅或一局结束时断线释放座位；牌局进行中保留座位与令牌以便重连
     if (seat >= 0 && !this.hasLive(seat, ws) && (!this.engine || this.engine.finished())) {
-      this.seats[seat] = null;
-      this.seatTokens[seat] = null;
-      this.aiSeats[seat] = false;
-      this.autoSeats[seat] = false;
-      // 无真人在座（全空或仅剩 AI）则房间重置：清 AI、重置房主，新房间首位真人即房主
-      if (this.seats.every((n, i) => n === null || this.aiSeats[i])) {
-        for (let i = 0; i < SEAT_COUNT; i++) {
-          if (this.aiSeats[i]) {
-            this.seats[i] = null; this.seatTokens[i] = null;
-            this.aiSeats[i] = false; this.autoSeats[i] = false;
-          }
-        }
-        this.hostSeat = -1; this.hostToken = null;
-      }
-      await this.persist();
-      this.broadcast();
+      await this.releaseSeat(seat);
     }
+  }
+
+  // 显式退出房间（退出按钮）：大厅/结算（卡五星 over、掼蛋 over/matchOver）
+  // 释放座位与令牌；牌局进行中只断开、保留座位与令牌，凭房间号可接回。
+  // 掼蛋副间结算 finished()=false，故显式退出比直接关页多释放一步，
+  // 避免座位被已离开的人长期占住。
+  async leaveRoom(ws: WebSocket, seat: number) {
+    const phase = this.engine ? (this.engine.view(null) as any)?.phase : null;
+    const settled = !this.engine || this.engine.finished() ||
+      phase === "over" || phase === "matchOver";
+    if (seat >= 0 && settled && !this.aiSeats[seat]) {
+      await this.releaseSeat(seat);
+    }
+    try { ws.close(4000, "leave"); } catch {}
   }
 
   // ---------- 房间 / 牌局管理 ----------
