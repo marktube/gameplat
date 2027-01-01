@@ -259,18 +259,20 @@ export class RoomDO {
           }
           const type = typeof msg.type === "string" ? msg.type.slice(0, 16) : "";
           const tile = typeof msg.tile === "string" ? msg.tile.slice(0, 4) : undefined;
-          const choice =
-            msg.choice === "hu" || msg.choice === "peng" || msg.choice === "gang"
-              ? msg.choice
-              : null;
+          // choice: 卡五星 hu/peng/gang，掼蛋逢人配配点（多张逗号分隔）；引擎各自校验
+          const choice = typeof msg.choice === "string" ? msg.choice.slice(0, 32) : null;
+          const cards = Array.isArray(msg.cards)
+            ? msg.cards.filter((c: unknown) => typeof c === "string").slice(0, 27).map((c: string) => c.slice(0, 4))
+            : undefined;
+          const amount = typeof msg.amount === "number" && Number.isFinite(msg.amount) ? msg.amount : undefined;
           const before = this.snapshot();
-          const r = this.engine.action(seat, { type, tile, choice });
+          const r = this.engine.action(seat, { type, tile, choice, cards, amount });
           if (!r.ok) {
             this.sendErr(ws, r.error ?? "动作无效");
             return;
           }
           this.autoSeats[seat] = false; // 手动操作成功才取消托管（无效点击不误清）
-          this.recordAction(seat, { type, tile: tile ?? null, choice }, before);
+          this.recordAction(seat, { type, tile: tile ?? null, choice, cards: cards ?? null, amount: amount ?? null }, before);
           await this.afterChange();
           return;
         }

@@ -7,6 +7,11 @@ export type PlayerKind = "human" | "heuristic" | "rl-endpoint";
 export interface EngineAction {
   type: string;
   tile?: string;
+  /** 掼蛋等一次出多张：如 ["H7","S7"]；逢人配原样传，配点放 choice */
+  cards?: string[];
+  /** 德州扑克等下注动作：raise-to 目标额 */
+  amount?: number;
+  /** 卡五星响应选择；掼蛋逢人配配点，多张按 cards 中逢人配顺序逗号分隔，如 "7,9" */
   choice?: string | null;
 }
 

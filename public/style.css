@@ -1043,3 +1043,14 @@ body:not(.debug) #board:not(.hidden) { align-items: stretch; }
   body.debug .finalhand.pos-left { left: max(164px, 12%); }
   body.debug .finalhand.pos-right { right: max(164px, 12%); }
 }
+
+/* 大厅游戏选择 */
+.gamechoice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 440px; margin: 14px auto 18px; }
+.gamecard {
+  display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; border-radius: 12px;
+  background: #172c26; border: 1px solid #2e4a41; color: #e8f0ec; text-decoration: none;
+}
+.gamecard b { font-size: 19px; }
+.gamecard span { font-size: 12px; color: #9db8ad; }
+.gamecard.on { border: 2px solid #d8a13a; }
+a.gamecard:hover { border-color: #d8a13a; }
