@@ -320,4 +320,166 @@ assert(ws3b.last("joined")?.seat === 3 && room2.engine !== null,
   assert(e2.last("joined")?.seat === 0 && !r4.isHost(0), "占座新人凭自己令牌重连不夺房主");
 }
 
+
+// ---------- 掼蛋房间：建房选游戏 / 四人座 / AI+托管跑完一副 / 进贡还贡 / next ----------
+{
+  // 默认（不带 game）仍是卡五星，旧房兼容
+  const { room: rDef } = makeRoom();
+  const wDef = new FakeWS();
+  (rDef.state as any).acceptWebSocket(wDef);
+  await join(rDef, wDef, "");
+  assert(rDef.gameKey === "kawuxing" && wDef.last("lobby")?.game === "kawuxing",
+    "不带 game 建房默认卡五星");
+
+  const { room: rg, storage: sg } = makeRoom();
+  // 加入前查房间：未创建
+  const info0 = await (await rg.fetch(new Request("http://x/api/info"))).json() as any;
+  assert(info0.exists === false, "roominfo：新房号未创建", info0);
+  const g0 = new FakeWS(); const g1 = new FakeWS();
+  for (const w of [g0, g1]) (rg.state as any).acceptWebSocket(w);
+  await send(rg, g0, { t: "join", token: "", game: "guandan" });
+  assert(rg.gameKey === "guandan" && g0.last("joined")?.game === "guandan" &&
+    g0.last("lobby")?.game === "guandan", "建房选掼蛋存 meta 并广播 game");
+  const info1 = await (await rg.fetch(new Request("http://x/api/info"))).json() as any;
+  assert(info1.exists === true && info1.game === "guandan", "roominfo：已建掼蛋房", info1);
+  // 后来者带别的 game 不能改房
+  await send(rg, g1, { t: "join", token: "", game: "kawuxing" });
+  assert(rg.gameKey === "guandan" && g1.last("joined")?.seat === 1, "已建房间游戏不可改");
+  // 三人不能开（掼蛋须四人），加两个 AI 凑满
+  await send(rg, g0, { t: "start" });
+  assert((g0.last("err")?.msg || "").includes("2/4"), "掼蛋三人以下不能开局");
+  await send(rg, g0, { t: "addai" });
+  await send(rg, g0, { t: "addai" });
+  assert(rg.seats.every(Boolean) && rg.aiSeats.filter(Boolean).length === 2, "掼蛋房加 AI 凑满四人");
+  await send(rg, g1, { t: "start" });
+  assert((g1.last("err")?.msg || "").includes("房主"), "掼蛋非房主开局被拒");
+  await send(rg, g0, { t: "start" });
+  const gv = g0.last("state")?.s;
+  assert(gv?.game === "guandan" && gv.phase === "playing" && gv.hand.length === 27 &&
+    gv.turn === 0 && JSON.stringify(gv.active) === "[0,1,2,3]" &&
+    g0.last("state")?.room?.game === "guandan" &&
+    g0.last("state")?.room?.nextSittingOut === -1,
+    "掼蛋开局：四人上场无轮空、房主领出、27 张", gv && { turn: gv.turn, phase: gv.phase });
+  // 记录局中隔离：本副未结束时导出不含本副记录（防偷看手牌）
+  const recDuring = await (await rg.fetch(new Request(
+    "http://x/api/records?token=" + encodeURIComponent(rg.seatTokens[0] || "")))).text();
+  assert(recDuring.trim() === "", "掼蛋局中记录导出为空", recDuring.slice(0, 80));
+  // 房主按 hint 出牌；下一家非法出牌被拒
+  const hintCards = gv.hint?.cards;
+  assert(Array.isArray(hintCards) && hintCards.length >= 1, "领出 hint 给出建议", gv.hint);
+  await send(rg, g0, { t: "act", type: "play", cards: hintCards, choice: gv.hint.choice ?? null });
+  assert(g0.last("state")?.s?.hand.length === 27 - hintCards.length, "按 hint 出牌成功");
+  const g1v = g1.last("state")?.s;
+  await send(rg, g1, { t: "act", type: "play", cards: [g1v.hand[0], g1v.hand[0], g1v.hand[0]] });
+  assert(!!g1.last("err")?.msg, "非法出牌被拒并回 error", g1.last("err"));
+  // 两真人托管 + 两 AI，alarm 驱动跑完一副到 over（finished 仍 false）
+  await send(rg, g0, { t: "auto", on: true });
+  await send(rg, g1, { t: "auto", on: true });
+  let steps = 0;
+  while (g0.last("state")?.s?.phase === "playing" && steps < 3000) {
+    rg.aiDueAt = 0;
+    await rg.alarm();
+    steps++;
+  }
+  const over = g0.last("state")?.s;
+  assert(over?.phase === "over" && rg.engine?.finished() === false,
+    `AI+托管跑完一副到 over（${steps} 步），整场未结束`, over?.phase);
+  const ranks = [...(over.lastResult?.ranks ?? [])].sort();
+  assert(JSON.stringify(ranks) === "[1,2,3,4]" || JSON.stringify(ranks) === "[1,2,4,4]",
+    "结算名次合法（双下并列末游）", over.lastResult);
+  assert(rg.records.some((r: any) => r.game === "guandan" && r.action?.type === "play" &&
+    Array.isArray(r.action.cards)), "掼蛋记录含 cards（同格式）");
+  // over 阶段：非房主 next 被拒、start 被拒提示 next、房主 next 开下一副
+  await send(rg, g1, { t: "act", type: "next" });
+  assert((g1.last("err")?.msg || "").includes("房主"), "非房主开下一副被拒");
+  await send(rg, g0, { t: "start" });
+  assert((g0.last("err")?.msg || "").includes("下一副"), "over 阶段 start 提示走 next");
+  await send(rg, g0, { t: "act", type: "next" });
+  let phase = g0.last("state")?.s?.phase;
+  assert(phase === "tribute" || phase === "playing", "房主 next 开下一副（进贡或抗贡领出）", phase);
+  // 进贡/还贡由 AI+托管自动完成到 playing（手动 next 已取消房主托管，重新打开）
+  await send(rg, g0, { t: "auto", on: true });
+  steps = 0;
+  while ((phase === "tribute" || phase === "return") && steps < 50) {
+    rg.aiDueAt = 0;
+    await rg.alarm();
+    phase = g0.last("state")?.s?.phase;
+    steps++;
+  }
+  assert(phase === "playing", "进贡还贡自动完成进入出牌", phase);
+  const recAfter = await (await rg.fetch(new Request(
+    "http://x/api/records?token=" + encodeURIComponent(rg.seatTokens[0] || "")))).text();
+  assert(recAfter.includes('"type":"play"') && recAfter.includes('"game":"guandan"'),
+    "下一副开始后上一副记录可导出");
+
+  // 强制房主（座0）单贡：关托管，摆 prev 名次后 next，手动进贡
+  await send(rg, g0, { t: "auto", on: false });
+  const gst: any = (rg.engine as any).st;
+  let tributeView: any = null;
+  for (let tries = 0; tries < 10 && !tributeView; tries++) {
+    gst.phase = "over";
+    gst.prevFirst = 1; gst.prevSecond = 2; gst.prevDoubleDown = false;
+    gst.lastResult = { ...(gst.lastResult ?? {}), ranks: [4, 1, 2, 3] };
+    gst.turnDeadline = Date.now() + 20000;
+    await send(rg, g0, { t: "act", type: "next" });
+    const v = g0.last("state")?.s;
+    if (v?.phase === "tribute" && v.eligibleCards?.length) tributeView = v;
+    // 抗贡（座0握两大王）则重摆再来
+  }
+  assert(!!tributeView, "强制单贡：房主 eligibleCards 非空", tributeView?.tribute);
+  const ineligible = tributeView.hand.find((c: string) => !tributeView.eligibleCards.includes(c));
+  await send(rg, g0, { t: "act", type: "tribute", cards: [ineligible] });
+  assert(!!g0.last("err")?.msg, "进贡非最大牌被拒", g0.last("err"));
+  await send(rg, g0, { t: "act", type: "tribute", cards: [tributeView.eligibleCards[0]] });
+  assert(g0.last("state")?.s?.phase === "return", "手动进贡成功转还贡");
+  steps = 0;
+  while (g0.last("state")?.s?.phase === "return" && steps < 50) {
+    rg.aiDueAt = 0;
+    await rg.alarm();
+    steps++;
+  }
+  const afterReturn = g0.last("state")?.s;
+  assert(afterReturn?.phase === "playing" && afterReturn.turn === 0,
+    "AI 还贡完成、进贡者领出", afterReturn && { phase: afterReturn.phase, turn: afterReturn.turn });
+  assert(rg.records.some((r: any) => r.action?.type === "tribute" && Array.isArray(r.action.cards)),
+    "进贡动作入记录");
+
+  // 持久化恢复：新实例凭令牌接回，仍是掼蛋局
+  const { room: rg2 } = makeRoom(sg);
+  const g0b = new FakeWS();
+  (rg2.state as any).acceptWebSocket(g0b);
+  await send(rg2, g0b, { t: "join", token: rg.seatTokens[0] || "", game: "kawuxing" });
+  assert(rg2.gameKey === "guandan" && g0b.last("joined")?.seat === 0 &&
+    g0b.last("state")?.s?.game === "guandan", "DO 重启后掼蛋房恢复且令牌接回");
+}
+
+
+  // 房主离线时非房主可代开下一副
+  {
+    const { room: rh } = makeRoom();
+    const h0 = new FakeWS(); const h1 = new FakeWS();
+    for (const w of [h0, h1]) (rh.state as any).acceptWebSocket(w);
+    await send(rh, h0, { t: "join", token: "", game: "guandan" });
+    await send(rh, h1, { t: "join", token: "", game: "guandan" });
+    await send(rh, h0, { t: "addai" });
+    await send(rh, h0, { t: "addai" });
+    await send(rh, h0, { t: "start" });
+    await send(rh, h0, { t: "auto", on: true });
+    await send(rh, h1, { t: "auto", on: true });
+    let n = 0;
+    while (h1.last("state")?.s?.phase === "playing" && n < 3000) {
+      rh.aiDueAt = 0;
+      await rh.alarm();
+      n++;
+    }
+    assert(h1.last("state")?.s?.phase === "over", "代开测试：跑完一副到 over");
+    h0.close();
+    await rh.webSocketClose(h0 as any);
+    assert(!rh.hostOnline() && rh.seats[0] !== null, "房主结算阶段断线保留座位、离线");
+    await send(rh, h1, { t: "act", type: "next" });
+    const np = h1.last("state")?.s?.phase;
+    assert(np === "tribute" || np === "return" || np === "playing",
+      "房主离线非房主代开下一副", np);
+  }
+
 console.log("\n房间管理测试全部通过");

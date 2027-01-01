@@ -20,6 +20,7 @@ let reconnectDelay = 1500;
 let pingTimer = null;
 let stopReconnect = false;
 let liangMode = false; // 明牌选牌模式
+let selectedGame = "kawuxing"; // 大厅选中的游戏（建房/加入路由用）
 
 const SUIT_CLASS = { d: "td", b: "tb", z: "tz" };
 
@@ -176,7 +177,7 @@ function connect(room) {
   ws.onopen = () => {
     reconnectDelay = 1500;
     setStatus("已连接");
-    ws.send(JSON.stringify({ t: "join", token }));
+    ws.send(JSON.stringify({ t: "join", token, game: selectedGame }));
     pingTimer = setInterval(() => send({ t: "ping" }), 25000);
   };
   ws.onmessage = (e) => {
@@ -191,6 +192,11 @@ function connect(room) {
     if (m.t === "joined") {
       mySeat = m.seat;
       if (m.token && room === roomCode) sessionStorage.setItem(`gameplat:${room}:token`, m.token);
+      if (m.game && m.game !== "kawuxing") {
+        stopReconnect = true;
+        try { ws.close(); } catch {}
+        location.href = "/guandan/?room=" + encodeURIComponent(room);
+      }
       return;
     }
     if (m.t === "lobby") { roomInfo = m.room || null; renderLobby(m); }
@@ -867,34 +873,73 @@ function setDebug(on) {
 
 // ---------- 启动 ----------
 
-$("#createBtn").onclick = async () => {
-  try {
-    const r = await fetch("/api/newroom");
-    if (!r.ok) throw new Error("newroom failed");
-    const { code } = await r.json();
-    if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code || "")) throw new Error("bad code");
-    history.replaceState(null, "", "?room=" + encodeURIComponent(code));
-    enterBoard(code);
-    connect(code);
-  } catch {
-    alert("创建房间失败，请重试");
-  }
+// ---------- 大厅游戏选择与路由 ----------
+// 建房按选中游戏进对应牌桌；加入先查房间游戏（不占座），已建房间以房间游戏为准，
+// 未建房号则按选中游戏建房（join 带 game 落 meta）。
+
+const GAME_HINTS = {
+  kawuxing: "创建后把房间号发给家人：四人房间，三人上场，赢者轮空（三人也可开局）<br>座位固定名：东方不败 · 南宫问天 · 西门吹雪 · 北冥有鱼",
+  guandan: "创建后把房间号发给家人：四人组队（对家一队），双副牌 27 张，从 2 打到 A<br>座位固定名：东方不败 · 南宫问天 · 西门吹雪 · 北冥有鱼",
 };
 
-$("#joinBtn").onclick = () => {
-  const code = ($("#room").value || "").toUpperCase().trim();
-  if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
-    alert("房间号是 6 位（旧房间 4 位也可，不含 0/1/2/I/L/O）");
+function selectGame(game) {
+  selectedGame = game === "guandan" ? "guandan" : "kawuxing";
+  document.querySelectorAll(".gamecard[data-game]").forEach((el) =>
+    el.classList.toggle("on", el.dataset.game === selectedGame));
+  const hint = $("#gameHint");
+  if (hint) hint.innerHTML = GAME_HINTS[selectedGame];
+}
+document.querySelectorAll(".gamecard[data-game]").forEach((el) =>
+  el.addEventListener("click", () => selectGame(el.dataset.game)));
+
+function enterRoom(code, game) {
+  if (game === "guandan") {
+    location.href = "/guandan/?room=" + encodeURIComponent(code);
     return;
   }
   history.replaceState(null, "", "?room=" + encodeURIComponent(code));
   enterBoard(code);
   connect(code);
+}
+
+$("#createBtn").onclick = async () => {
+  try {
+    const r = await fetch("/api/newroom?game=" + encodeURIComponent(selectedGame));
+    if (!r.ok) throw new Error("newroom failed");
+    const { code } = await r.json();
+    if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code || "")) throw new Error("bad code");
+    enterRoom(code, selectedGame);
+  } catch {
+    alert("创建房间失败，请重试");
+  }
+};
+
+$("#joinBtn").onclick = async () => {
+  const code = ($("#room").value || "").toUpperCase().trim();
+  if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
+    alert("房间号是 6 位（旧房间 4 位也可，不含 0/1/2/I/L/O）");
+    return;
+  }
+  let game = selectedGame;
+  try {
+    const r = await fetch("/api/roominfo?room=" + encodeURIComponent(code));
+    if (r.ok) {
+      const info = await r.json();
+      if (info.exists && info.game) game = info.game;
+    }
+  } catch { /* 查不到就按选中游戏进，joined 不符时还会再路由 */ }
+  enterRoom(code, game);
 };
 
 $("#startBtn").onclick = () => send({ t: "start" });
 
 const params = new URLSearchParams(location.search);
+if (params.get("game")) selectGame(params.get("game"));
 if (params.get("room")) {
   $("#room").value = params.get("room").toUpperCase();
+  // 从掼蛋桌路由回来（房号其实是卡五星房）时直接加入
+  if (params.get("join") === "1" &&
+      /^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test($("#room").value)) {
+    enterRoom($("#room").value, "kawuxing");
+  }
 }

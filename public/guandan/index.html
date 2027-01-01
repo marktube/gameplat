@@ -3,63 +3,59 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>家庭牌桌 · 掼蛋（原型）</title>
+<title>家庭牌桌 · 掼蛋</title>
 <link rel="stylesheet" href="/guandan/guandan.css">
 </head>
 <body>
 <div id="gd">
   <div class="topbar">
     <a class="back" href="/">← 大厅</a>
-    <span class="levelpill" id="levelPill">本局打 7 · 我方 7 | 对方 2</span>
-    <span class="proto">原型预览</span>
+    <span class="roomtag" id="roomTag"></span>
+    <span class="levelpill" id="levelPill">掼蛋</span>
+    <span class="connstatus" id="connStatus"></span>
+    <button id="autoBtn" class="autobtn" title="托管：自动出牌/过牌/进贡还贡，手动操作自动取消">🤖 托管</button>
   </div>
-  <div class="mockbar" id="mockbar">
-    <span>演示状态：</span>
-    <button data-state="play" class="on">对局</button>
-    <button data-state="tribute">进贡</button>
-    <button data-state="return">还贡</button>
-    <button data-state="settle">结算</button>
+  <div class="lobbybar hidden" id="lobbyBar">
+    <span id="lobbyHint"></span>
+    <span class="spacer"></span>
+    <span id="aiBtns" class="aibtns"></span>
+    <button id="startBtn" class="primary hidden">开始牌局</button>
   </div>
 
   <div class="table">
-    <div class="seat seat-top" id="seat2"></div>
-    <div class="seat seat-left" id="seat3"></div>
-    <div class="seat seat-right" id="seat1"></div>
+    <div class="seat seat-top" id="seatTop"></div>
+    <div class="seat seat-left" id="seatLeft"></div>
+    <div class="seat seat-right" id="seatRight"></div>
 
     <div class="plays">
-      <div class="playslot slot-top" id="play2"></div>
-      <div class="playslot slot-left" id="play3"></div>
-      <div class="centerbadge" id="centerBadge">打 7<br><span>♥7 逢人配</span></div>
-      <div class="playslot slot-right" id="play1"></div>
-      <div class="playslot slot-bottom" id="play0"></div>
+      <div class="playslot slot-top" id="playTop"></div>
+      <div class="playslot slot-left" id="playLeft"></div>
+      <div class="centerbadge" id="centerBadge">掼蛋</div>
+      <div class="playslot slot-right" id="playRight"></div>
+      <div class="playslot slot-bottom" id="playBottom"></div>
     </div>
 
     <div class="tributecard hidden" id="tributeCard"></div>
   </div>
 
   <div class="actions">
-    <span class="hintpill" id="hintPill">请选牌</span>
+    <span class="hintpill" id="hintPill">连接中…</span>
+    <span class="cdbox" id="cdBox"></span>
     <span class="spacer"></span>
-    <button id="sortBtn">理牌：按点数</button>
+    <button id="sortBtn">理牌·点数</button>
+    <button id="hintBtn">提示</button>
     <button id="passBtn">不出</button>
     <button id="playBtn" class="primary" disabled>出牌</button>
   </div>
-  <div class="mybar"><span class="teamdot ally"></span>东方不败（我） · 余 <b id="myCount">27</b> 张</div>
+  <div class="mybar" id="myBar"></div>
   <div class="hand" id="hand"></div>
+  <div class="log" id="log"></div>
 </div>
 
+<div class="toast hidden" id="toast"></div>
+
 <div class="overlay hidden" id="settleOverlay">
-  <div class="settlebox">
-    <h2>我方一三！升 2 级</h2>
-    <div class="axis">我方 7 ──(+2)──▶ <b>9</b>　·　对方 2</div>
-    <div class="ranks" id="ranks"></div>
-    <p class="next">下局单下 · 末游需进贡 1 张（还贡 ≤10）</p>
-    <div class="settlebtns">
-      <button class="primary" id="nextBtn">下一局</button>
-      <button id="viewBtn">查看牌桌</button>
-      <a class="back" href="/">返回大厅</a>
-    </div>
-  </div>
+  <div class="settlebox" id="settleBox"></div>
 </div>
 
 <script src="/guandan/guandan.js"></script>

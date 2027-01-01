@@ -1,5 +1,6 @@
 // Worker 入口：/api/* 走 API 与 WebSocket，其余走静态资源（public/）
 import { RoomDO } from "./room.ts";
+import { GAMES } from "./engine/registry.ts";
 
 export { RoomDO };
 
@@ -26,13 +27,28 @@ export default {
     const url = new URL(req.url);
 
     if (url.pathname === "/api/newroom") {
-      return Response.json({ code: newCode() });
+      // 建房选游戏：game 仅回显校验，真正落 meta 在首位玩家 join 时（见 RoomDO.join）
+      const game = url.searchParams.get("game") ?? "kawuxing";
+      if (!GAMES[game]) return new Response("bad game", { status: 400 });
+      return Response.json({ code: newCode(), game });
     }
 
     if (url.pathname === "/api/games") {
       return Response.json({
-        games: [{ key: "kawuxing", name: "卡五星", minPlayers: 3, maxPlayers: 4 }],
+        games: Object.values(GAMES).map((g) => ({
+          key: g.key, name: g.name, minPlayers: g.minPlayers, maxPlayers: g.maxPlayers,
+        })),
       });
+    }
+
+    if (url.pathname === "/api/roominfo") {
+      // 加入前查房间游戏（不占座）：大厅据此把玩家路由到对应牌桌
+      const code = (url.searchParams.get("room") ?? "").toUpperCase().trim();
+      if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(code)) {
+        return new Response("bad room code", { status: 400 });
+      }
+      const id = env.ROOM.idFromName(`room:${code}`);
+      return env.ROOM.get(id).fetch(new Request(new URL("/api/info", url)));
     }
 
     if (url.pathname === "/api/records") {

@@ -164,7 +164,7 @@ button:disabled { opacity: .45; cursor: default; }
   .centerbadge { font-size: 16px; padding: 5px 10px; }
   .actions button { padding: 9px 12px; font-size: 14px; }
   .hand { padding: 16px 2px 4px; }
-  .hand .pcard { width: 52px; height: 74px; margin-left: min(-27px, calc((100vw - 64px) / 13 - 52px)); border-radius: 7px; }
+  .hand .pcard { width: 52px; height: 74px; margin-left: min(-27px, calc((100vw - 78px) / 13 - 52px)); border-radius: 7px; }
   .hand .pcard:first-child { margin-left: 0; }
   .hand .pcard .corner { left: 3px; width: 19px; }
   .hand .pcard .corner .rank { font-size: 16px; }
@@ -179,6 +179,77 @@ button:disabled { opacity: .45; cursor: default; }
 }
 
 @media (min-width: 641px) and (max-width: 1139px) {
-  .hand .pcard { width: 64px; height: 92px; margin-left: min(-34px, calc((100vw - 76px) / 13 - 64px)); }
+  .hand .pcard { width: 64px; height: 92px; margin-left: min(-34px, calc((100vw - 90px) / 13 - 64px)); }
   .hand .pcard:first-child { margin-left: 0; }
 }
+
+/* ---- 真实房间联调新增 ---- */
+.topbar { flex-wrap: wrap; }
+.roomtag { color: #9db8ad; font-size: 13px; white-space: nowrap; }
+.connstatus { color: #6f8a7f; font-size: 12px; white-space: nowrap; }
+.autobtn { padding: 7px 12px; font-size: 13px; white-space: nowrap; }
+.levelpill { margin: 0 auto; white-space: nowrap; }
+.lobbybar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 2px; font-size: 13px; color: #cfe0d8; }
+.aibtns { display: inline-flex; gap: 6px; align-items: center; }
+.aibtns button { padding: 7px 12px; font-size: 13px; }
+.dim { color: #6f8a7f; font-size: 12px; }
+.cdbox { color: #f3d9a0; font-weight: 800; font-size: 15px; min-width: 36px; text-align: center; }
+.seatbadge { font-size: 10px; font-weight: 700; color: #1c1508; background: #d8a13a; border-radius: 4px; padding: 0 4px; vertical-align: 2px; }
+.seat .ssub.reported, .reported { color: #f39c2c; font-weight: 800; }
+.seat img.dimimg { opacity: .35; filter: grayscale(1); }
+.centersub { font-size: 11px; color: #9db8ad; margin-top: 3px; font-weight: 600; }
+.hand .pcard.eligible { outline: 3px solid #7ee2a8; outline-offset: -1px; }
+.log { font-size: 11px; color: #6f8a7f; line-height: 1.5; padding: 2px 4px 0; min-height: 16px; }
+.toast {
+  position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 80;
+  background: #4a2320; color: #ffd9d2; border: 1px solid #c8372d; border-radius: 10px;
+  padding: 10px 18px; font-size: 14px; font-weight: 700; max-width: 92vw; text-align: center;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5);
+}
+.settlebox { max-height: 92svh; overflow-y: auto; }
+.revealedrow { display: flex; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
+.revealedrow .pcard { margin-left: -24px; }
+.revealedrow .pcard:first-child { margin-left: 0; }
+button:disabled { opacity: .45; }
+.actions { flex-wrap: wrap; }
+.hintpill { flex: 0 1 auto; }
+
+@media (max-width: 640px) {
+  .levelpill { font-size: 12px; padding: 4px 10px; order: 3; flex-basis: 100%; text-align: center; margin: 2px 0 0; }
+  .roomtag { font-size: 12px; }
+  .connstatus { display: none; }
+  .log { display: none; }
+  .hintpill { max-width: 46vw; font-size: 12px; padding: 5px 10px; }
+  .cdbox { min-width: 30px; font-size: 14px; }
+  .actions { gap: 6px; padding-top: 8px; }
+  .actions button { padding: 8px 10px; font-size: 13px; }
+  .mybar { font-size: 12px; }
+  .lobbybar { font-size: 12px; }
+  .settlebox { padding: 16px 14px; }
+  .tributecard { padding: 12px 14px; width: 94%; }
+  .tributecard .flow { font-size: 13px; }
+}
+
+.backstack .pcard.bs0 { left: 0; top: 0; }
+.backstack .pcard.bs1 { left: 3px; top: 2px; }
+.backstack .pcard.bs2 { left: 6px; top: 4px; }
+@media (max-width: 640px) {
+  .hintpill { max-width: 38vw; }
+  .actions button { padding: 8px 9px; }
+}
+
+@media (max-width: 640px) {
+  .tributecard { top: 57%; }
+}
+
+@media (max-width: 640px) {
+  .seat { max-width: 49vw; }
+  .seat .sname, .seat .ssub { overflow: hidden; text-overflow: ellipsis; max-width: 30vw; }
+  .seatbadge { font-size: 9px; }
+  .tributecard { max-width: 94%; }
+  .hintpill { max-width: 30vw; }
+  .cdbox { min-width: 27px; }
+  .actions button { padding: 8px 8px; }
+}
+
+.tributecard { background: #172c26; }

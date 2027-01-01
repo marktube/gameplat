@@ -3,22 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>家庭牌桌 · 卡五星</title>
+<title>家庭牌桌</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="login" class="panel">
   <h1>🀄 家庭牌桌</h1>
   <div class="gamechoice">
-    <div class="gamecard on"><b>卡五星</b><span>三人上场 · 已上线</span></div>
-    <a class="gamecard" href="/guandan/"><b>掼蛋</b><span>四人双副 · 原型预览</span></a>
+    <button type="button" class="gamecard on" data-game="kawuxing"><b>🀄 卡五星</b><span>三人上场 · 赢者轮空</span></button>
+    <button type="button" class="gamecard" data-game="guandan"><b>🃏 掼蛋</b><span>四人组队 · 双副牌升级</span></button>
   </div>
   <div class="row">
     <input id="room" class="roominput" placeholder="房间号（6位）" maxlength="6">
     <button id="joinBtn" class="primary">加入</button>
     <button id="createBtn">创建房间</button>
   </div>
-  <p class="hint">创建后把房间号发给家人：四人房间，三人上场，赢者轮空（三人也可开局）<br>座位固定名：东方不败 · 南宫问天 · 西门吹雪 · 北冥有鱼</p>
+  <p class="hint" id="gameHint">创建后把房间号发给家人：四人房间，三人上场，赢者轮空（三人也可开局）<br>座位固定名：东方不败 · 南宫问天 · 西门吹雪 · 北冥有鱼</p>
 </div>
 
 <div id="board" class="panel hidden">

@@ -1,56 +1,181 @@
-// 掼蛋 UI 原型（mock 数据驱动，不含引擎规则；引擎见 src/engine/guandan/，甜甜负责）
-// 牌面编码与接口契约一致：花色 S/H/C/D + 点数 2-10/J/Q/K/A，小王 SJ、大王 BJ。
-// 动作形状对齐 EngineAction：{type:"play"|"pass"|"tribute"|"return", cards?:string[], choice?:string}
+// 掼蛋牌桌：真实房间 WS 状态驱动（协议与卡五星共用，见 src/room.ts）
+// 牌编码：花色 S/H/C/D + 点数 2..10/J/Q/K/A；BJ=小王，RJ=大王；逢人配 = 红桃级牌。
+// 动作：{t:"act", type:"play"|"pass"|"tribute"|"return"|"next", cards?, choice?}
+// 牌型合法性以服务端引擎为准，前端只做粗判提示；逢人配不传 choice，引擎取最强解释。
 "use strict";
 const $ = (s) => document.querySelector(s);
 function syncAppHeight() {
   const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  document.documentElement.style.setProperty("--app-h", h + "px");
+  if (h > 0) document.documentElement.style.setProperty("--app-h", h + "px");
 }
 syncAppHeight();
 addEventListener("resize", () => { syncAppHeight(); renderHand(); });
+addEventListener("orientationchange", () => setTimeout(syncAppHeight, 60));
 if (window.visualViewport) visualViewport.addEventListener("resize", syncAppHeight);
 
-const LEVEL = "7"; // 本局级数（mock）
+const SEAT_NAMES = ["东方不败", "南宫问天", "西门吹雪", "北冥有鱼"];
+const SEAT_AVATARS = ["/avatars/shorekeeper.webp", "/avatars/camellya.webp",
+  "/avatars/yinlin.webp", "/avatars/tifa.webp"];
 const SUITS = { S: "♠", H: "♥", C: "♣", D: "♦" };
-const SEATS = [
-  { name: "东方不败", avatar: "/avatars/shorekeeper.webp", ally: true },
-  { name: "南宫问天", avatar: "/avatars/camellya.webp", ally: false },
-  { name: "西门吹雪", avatar: "/avatars/yinlin.webp", ally: true },
-  { name: "北冥有鱼", avatar: "/avatars/tifa.webp", ally: false },
-];
-// mock 手牌 27 张：含两张逢人配 ♥7、其他级牌 7、大小王、炸弹素材
-let hand = ["BJ","SJ","S2","H2","HA","SA","SK","HK","SQ","HQ","CJ","DJ","S10","H10","C10","S9","H9","C9","S8","H8","H7","H7","S7","C7","S5","H5","S3"]
-  .map((code, i) => ({ id: i, code }));
-let selected = new Set();
-let sortMode = "rank"; // rank | suit
-let state = "play"; // play | tribute | return | settle
+const RANK_ORDER = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+const RANK_LABEL = { 1: "上游", 2: "二游", 3: "三游", 4: "末游" };
 
-const RANK_ORDER = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"]; // 掼蛋自然序 2 最小
-function rankOf(code) { return code === "BJ" || code === "SJ" ? code : code.slice(1); }
+const params = new URLSearchParams(location.search);
+const roomCode = (params.get("room") || "").toUpperCase().trim();
+if (!/^[3456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}([3456789ABCDEFGHJKMNPQRSTUVWXYZ]{2})?$/.test(roomCode)) {
+  location.href = "/?game=guandan";
+}
+
+let ws = null;
+let view = null;       // 引擎 view（state.s）
+let lobby = null;      // lobby 消息
+let roomInfo = null;   // room 附加信息（房主/AI/托管）
+let mySeat = -1;
+let selected = new Set(); // 选中手牌下标（对应 view.hand）
+let lastHandKey = "";
+let sortMode = "rank";    // rank=服务端牌力序 | suit=按花色
+let reconnectTimer = null;
+let reconnectDelay = 1500;
+let pingTimer = null;
+let stopReconnect = false;
+let serverClockOffsetMs = 0;
+let settleDismissedKey = "";
+let toastTimer = null;
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+function level() { return view ? view.level : "2"; }
+function rankOf(code) { return code === "BJ" || code === "RJ" ? code : code.slice(1); }
+function isWild(code) { return code === "H" + level(); }
+function isLevel(code) { return rankOf(code) === level(); }
 function strength(code) {
-  if (code === "BJ") return 100;
-  if (code === "SJ") return 99;
+  if (code === "RJ") return 17;
+  if (code === "BJ") return 16;
   const r = rankOf(code);
-  if (r === LEVEL) return 98;
-  return RANK_ORDER.indexOf(r);
+  return r === level() ? 15 : RANK_ORDER.indexOf(r) + 2;
 }
-function sortedHand() {
-  const arr = [...hand];
-  if (sortMode === "rank") arr.sort((a, b) => strength(b.code) - strength(a.code) || a.code.localeCompare(b.code));
-  else arr.sort((a, b) => (strength(b.code) > 98) - (strength(a.code) > 98) || a.code[0].localeCompare(b.code[0]) || strength(b.code) - strength(a.code));
-  return arr;
+function seatName(seat) {
+  const p = view && view.players ? view.players[seat] : null;
+  const n = (p && p.name) || (lobby && lobby.seats && lobby.seats[seat]) ||
+    (roomInfo && roomInfo.seats && roomInfo.seats[seat]);
+  return n || SEAT_NAMES[seat] || `座位${seat + 1}`;
 }
-function isWild(code) { return code === "H" + LEVEL; }
-function isLevel(code) { return rankOf(code) === LEVEL; }
+function relLabel(seat) {
+  if (seat === mySeat) return "我";
+  if (seat === (mySeat + 2) % 4) return "对家";
+  if (seat === (mySeat + 1) % 4) return "下家";
+  return "上家";
+}
+function isAlly(seat) { return mySeat >= 0 && seat % 2 === mySeat % 2; }
+function canIStart() {
+  const r = roomInfo;
+  if (!r || !r.canStart || mySeat < 0) return false;
+  if (r.aiSeats && r.aiSeats[mySeat]) return false;
+  return !!r.youAreHost || !r.hostOnline;
+}
+function canManageAi() {
+  const r = roomInfo;
+  if (!r || mySeat < 0) return false;
+  if (r.aiSeats && r.aiSeats[mySeat]) return false;
+  return !!r.youAreHost || !r.hostOnline;
+}
+function hostLabel() {
+  const r = roomInfo || {};
+  return r.hostSeat >= 0 ? seatName(r.hostSeat) : "房主";
+}
+function showToast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
+}
+function setStatus(text) { $("#connStatus").textContent = text; }
+
+// ---------- 连接（与卡五星同协议：join 带令牌+game，断线自动重连） ----------
+
+function connect() {
+  stopReconnect = false;
+  clearTimeout(reconnectTimer);
+  clearInterval(pingTimer);
+  if (ws) { ws.onclose = null; try { ws.close(); } catch {} }
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const token = sessionStorage.getItem(`gameplat:${roomCode}:token`) || "";
+  setStatus("连接中…");
+  ws = new WebSocket(proto + location.host + "/api/ws?room=" + encodeURIComponent(roomCode));
+  ws.onopen = () => {
+    reconnectDelay = 1500;
+    setStatus("已连接");
+    ws.send(JSON.stringify({ t: "join", token, game: "guandan" }));
+    pingTimer = setInterval(() => send({ t: "ping" }), 25000);
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.t === "err") {
+      if (m.fatal) stopReconnect = true;
+      setStatus(m.msg);
+      showToast(m.msg);
+      return;
+    }
+    if (m.t === "joined") {
+      mySeat = m.seat;
+      if (m.token) sessionStorage.setItem(`gameplat:${roomCode}:token`, m.token);
+      if (m.game && m.game !== "guandan") {
+        // 房号其实是卡五星房：路由回大厅牌桌（令牌已存，凭令牌接回座位）
+        stopReconnect = true;
+        try { ws.close(); } catch {}
+        location.href = "/?room=" + encodeURIComponent(roomCode) + "&join=1";
+      }
+      return;
+    }
+    if (m.t === "lobby") { lobby = m; view = null; roomInfo = m.room || null; mySeat = m.yourSeat ?? mySeat; render(); }
+    if (m.t === "state") {
+      if (m.s && m.s.serverNow) serverClockOffsetMs = m.s.serverNow - Date.now();
+      view = m.s; lobby = null; roomInfo = m.room || null;
+      mySeat = m.s.yourSeat ?? mySeat;
+      render();
+    }
+  };
+  ws.onclose = (ev) => {
+    clearInterval(pingTimer);
+    if (stopReconnect || ev.code === 4001 || ev.code === 4002) {
+      if (ev.code === 4001) sessionStorage.removeItem(`gameplat:${roomCode}:token`);
+      setStatus(ev.code === 4001 ? "座位已在其它设备接管" : "连接已关闭，刷新页面可重新加入");
+      return;
+    }
+    setStatus("断线，正在重连…");
+    reconnectTimer = setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(15000, Math.round(reconnectDelay * 1.6));
+  };
+}
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+// ---------- 倒计时（服务端 epoch，先用 serverNow 校准本机时钟） ----------
+
+function cdSeconds(deadlineMs) {
+  const serverNow = Date.now() + serverClockOffsetMs;
+  return Math.min(20, Math.max(0, Math.ceil((deadlineMs - serverNow) / 1000)));
+}
+setInterval(() => {
+  document.querySelectorAll("[data-deadline]").forEach((el) => {
+    const dl = parseInt(el.dataset.deadline, 10);
+    if (dl) el.textContent = cdSeconds(dl) + "s";
+  });
+}, 500);
+
+// ---------- 牌面 ----------
 
 function cardEl(code, cls) {
   const d = document.createElement("div");
   let c = "pcard " + (cls || "");
-  if (code === "back") { d.className = c + " back"; return d; }
-  if (code === "BJ" || code === "SJ") {
-    d.className = c + " joker " + (code === "BJ" ? "big" : "small");
-    d.innerHTML = `<div class="corner"><div class="rank">王</div><div class="suit">${code === "BJ" ? "★" : "☆"}</div></div><div class="center">${code === "BJ" ? "大王" : "小王"}</div>`;
+  if (code === "BJ" || code === "RJ") {
+    d.className = c + " joker " + (code === "RJ" ? "big" : "small");
+    d.innerHTML = `<div class="corner"><div class="rank">王</div><div class="suit">${code === "RJ" ? "★" : "☆"}</div></div><div class="center">${code === "RJ" ? "大王" : "小王"}</div>`;
+    d.title = code === "RJ" ? "大王" : "小王";
     return d;
   }
   const suit = code[0], rank = rankOf(code);
@@ -69,135 +194,425 @@ function cardEl(code, cls) {
   return d;
 }
 
-function seatHtml(i, count, sub, turn) {
-  const s = SEATS[i];
-  const backs = count > 0
-    ? `<div class="backstack">${[0,1,2].map((k) =>
-        `<div class="pcard back" style="left:${k*3}px;top:${k*2}px"></div>`).join("")}
-       <span class="cnt${count <= 5 ? " low" : ""}">${count}</span></div>` : "";
-  return `<img src="${s.avatar}" alt=""><div><div class="sname"><span class="teamdot ${s.ally ? "ally" : "foe"}"></span>${s.name}</div>
-    <div class="ssub">${sub}</div></div>${backs}`;
-}
-function renderSeats() {
-  $("#seat2").innerHTML = seatHtml(2, 19, "对家 · 余19张", false);
-  $("#seat1").innerHTML = seatHtml(1, 22, "下家 · 余22张", true);
-  $("#seat3").innerHTML = seatHtml(3, 5, "上家 · 报牌！", false);
-  $("#seat1").classList.add("turn");
-}
-function playSlot(el, codes, tag) {
-  el.innerHTML = "";
-  if (!codes) { el.innerHTML = `<span class="passstamp">不出</span>`; return; }
-  codes.forEach((c) => el.appendChild(cardEl(c, "mini")));
-  if (tag) { const t = document.createElement("span"); t.className = "typetag"; t.textContent = tag; el.appendChild(t); }
-}
-function renderPlays() {
-  playSlot($("#play2"), ["S9","H9","C9","S4","H4"], "三带二");
-  playSlot($("#play1"), null);
-  playSlot($("#play3"), ["D6","D7","D8","D9","D10"], "同花顺");
-  playSlot($("#play0"), []);
+// ---------- 座位 / 出牌区 ----------
+
+function pendingSeats() {
+  // 进贡/还贡阶段待行动座位（高亮用）
+  const out = new Set();
+  if (view && view.tribute && (view.phase === "tribute" || view.phase === "return")) {
+    for (const p of view.tribute.pairs) {
+      if (view.phase === "tribute" && !p.tributeDone) out.add(p.from);
+      if (view.phase === "return" && !p.returnDone && p.to !== null) out.add(p.to);
+    }
+  }
+  return out;
 }
 
-function candidateOk(card) {
-  if (state === "tribute") return !isWild(card.code); // 进贡：除红桃级牌外最大牌（mock 不强制最大）
-  if (state === "return") { // 还贡 ≤10（官方试行）；大小王/级牌/JQKA 不可，2 可还
-    const r = rankOf(card.code);
-    return card.code !== "BJ" && card.code !== "SJ" && !isLevel(card.code) && RANK_ORDER.indexOf(r) <= RANK_ORDER.indexOf("10");
+function seatHtml(seat) {
+  const r = roomInfo || {};
+  const p = view && view.players ? view.players[seat] : null;
+  const occupied = p ? !!p.name : !!(lobby && lobby.seats && lobby.seats[seat]);
+  if (!occupied) {
+    return `<img src="${SEAT_AVATARS[seat]}" alt="" class="dimimg"><div><div class="sname">${SEAT_NAMES[seat]}</div><div class="ssub">空位 · 等待加入</div></div>`;
   }
-  return true;
+  const badges = [];
+  if (seat === r.hostSeat && r.hostPresent) badges.push("房主");
+  if (r.aiSeats && r.aiSeats[seat]) badges.push("AI");
+  if (r.autoSeats && r.autoSeats[seat]) badges.push("托管");
+  let sub = relLabel(seat);
+  let backs = "";
+  if (p) {
+    if (p.rank) badges.push(RANK_LABEL[p.rank] || "");
+    sub += ` · 余${p.handCount}张`;
+    if (p.reported) sub += " · 报牌！";
+    if (p.handCount > 0) {
+      backs = `<div class="backstack">${[0, 1, 2].map((k) =>
+        `<div class="pcard back bs${k}"></div>`).join("")}` +
+        `<span class="cnt${p.reported ? " low" : ""}">${p.handCount}</span></div>`;
+    }
+  } else {
+    sub += " · 已入座";
+  }
+  return `<img src="${SEAT_AVATARS[seat]}" alt=""><div><div class="sname">` +
+    `<span class="teamdot ${isAlly(seat) ? "ally" : "foe"}"></span>${escapeHtml(seatName(seat))}` +
+    (badges.length ? ` <span class="seatbadge">${badges.join(" · ")}</span>` : "") +
+    `</div><div class="ssub${p && p.reported ? " reported" : ""}">${escapeHtml(sub)}</div></div>${backs}`;
+}
+
+function renderSeats() {
+  const base = mySeat >= 0 ? mySeat : 0;
+  const pos = { Top: (base + 2) % 4, Right: (base + 1) % 4, Left: (base + 3) % 4 };
+  const pend = pendingSeats();
+  for (const [k, seat] of Object.entries(pos)) {
+    const el = $("#seat" + k);
+    el.innerHTML = seatHtml(seat);
+    const turn = view && ((view.phase === "playing" && view.turn === seat) || pend.has(seat));
+    el.classList.toggle("turn", !!turn);
+  }
+}
+
+function playSlot(el, entry, seat) {
+  el.innerHTML = "";
+  if (!entry) return;
+  if (!entry.cards) {
+    el.innerHTML = `<span class="passstamp">不出</span>`;
+    return;
+  }
+  entry.cards.forEach((c) => el.appendChild(cardEl(c, "mini")));
+  if (view.lastPlay && view.lastPlay.seat === seat && view.lastPlay.combo) {
+    const t = document.createElement("span");
+    t.className = "typetag";
+    t.textContent = view.lastPlay.combo.label;
+    el.appendChild(t);
+  }
+}
+
+function renderPlays() {
+  const base = mySeat >= 0 ? mySeat : 0;
+  const pos = { Top: (base + 2) % 4, Right: (base + 1) % 4, Left: (base + 3) % 4, Bottom: base };
+  const bySeat = {};
+  if (view && Array.isArray(view.trick)) {
+    for (const t of view.trick) bySeat[t.seat] = t;
+  }
+  for (const [k, seat] of Object.entries(pos)) playSlot($("#play" + k), bySeat[seat], seat);
+  const badge = $("#centerBadge");
+  if (!view) {
+    badge.innerHTML = `掼蛋<br><span>等待开局</span>`;
+  } else {
+    const dealerSide = view.dealerTeam === (mySeat >= 0 ? mySeat % 2 : 0) ? "我方" : "对方";
+    const anti = view.tribute && view.tribute.anti && view.phase === "playing" &&
+      (!view.trick || view.trick.length === 0);
+    badge.innerHTML = `打 ${escapeHtml(view.level)}<br><span>♥${escapeHtml(view.level)} 逢人配</span>` +
+      `<div class="centersub">${dealerSide}庄家${anti ? " · 抗贡！" : ""}</div>`;
+  }
+}
+
+// ---------- 进贡 / 还贡面板 ----------
+
+function renderTribute() {
+  const tc = $("#tributeCard");
+  if (!view || (view.phase !== "tribute" && view.phase !== "return") || !view.tribute) {
+    tc.classList.add("hidden");
+    return;
+  }
+  const t = view.tribute;
+  const mine = Array.isArray(view.eligibleCards) && view.eligibleCards.length > 0;
+  const flows = t.pairs.map((p) => {
+    const done = view.phase === "tribute" ? p.tributeDone : p.returnDone;
+    const from = view.phase === "tribute" ? p.from : p.to;
+    const to = view.phase === "tribute" ? p.to : p.from;
+    const card = view.phase === "tribute" ? p.card : p.returned;
+    return `<div class="flow">${escapeHtml(seatName(from))} ──▶ ${to === null ? "待分配" : escapeHtml(seatName(to))}` +
+      `${card ? `（${escapeHtml(card)}）` : ""} ${done ? "✓" : "…"}</div>`;
+  }).join("");
+  const rule = view.phase === "tribute"
+    ? (mine ? "选除逢人配外最大的一张进贡（高亮可选）" : "等待进贡…")
+    : (mine ? "选一张不超过 10 的非级牌还贡（高亮可选）" : "等待还贡…");
+  tc.innerHTML = `<h3>${view.phase === "tribute" ? "进贡" : "还贡"}阶段（${t.kind === "double" ? "双下双贡" : "单贡"}）</h3>` +
+    flows + `<div class="rule">${rule}</div><div class="slot" id="tributeSlot"></div>`;
+  tc.classList.remove("hidden");
+  renderTributeSlot();
+}
+function renderTributeSlot() {
+  const slot = $("#tributeSlot");
+  if (!slot || !view) return;
+  const sel = selectedCodes();
+  slot.innerHTML = "";
+  if (sel.length === 1) slot.appendChild(cardEl(sel[0], "mini"));
+  else slot.innerHTML = `<div class="emptyslot">?</div>`;
+}
+
+// ---------- 手牌 ----------
+
+function handItems() {
+  const hand = view && Array.isArray(view.hand) ? view.hand : [];
+  const items = hand.map((code, idx) => ({ idx, code }));
+  if (sortMode === "suit") {
+    const suitOrder = { S: 0, H: 1, C: 2, D: 3 };
+    items.sort((a, b) =>
+      (strength(b.code) > 15) - (strength(a.code) > 15) ||
+      (suitOrder[a.code[0]] ?? 9) - (suitOrder[b.code[0]] ?? 9) ||
+      strength(b.code) - strength(a.code));
+  }
+  return items;
+}
+function selectedCodes() {
+  const hand = view && Array.isArray(view.hand) ? view.hand : [];
+  return [...selected].sort((a, b) => a - b).map((i) => hand[i]).filter(Boolean);
+}
+function actionable() {
+  // 当前能否选牌：出牌阶段（可预选）或进贡/还贡轮到我
+  if (!view) return false;
+  if (view.phase === "playing") return true;
+  if (view.phase === "tribute" || view.phase === "return") {
+    return Array.isArray(view.eligibleCards) && view.eligibleCards.length > 0;
+  }
+  return false;
 }
 function renderHand() {
   const wrap = $("#hand");
+  if (!wrap) return;
   wrap.innerHTML = "";
-  const cards = sortedHand();
+  const items = handItems();
+  const eligible = view && Array.isArray(view.eligibleCards) ? view.eligibleCards : [];
+  const inTribute = view && (view.phase === "tribute" || view.phase === "return");
+  const canPick = actionable();
   const mobile = matchMedia("(max-width: 1139px)").matches;
-  const rows = mobile && cards.length > 14
-    ? [cards.slice(0, Math.ceil(cards.length / 2)), cards.slice(Math.ceil(cards.length / 2))]
-    : [cards];
+  const rows = mobile && items.length > 14
+    ? [items.slice(0, Math.ceil(items.length / 2)), items.slice(Math.ceil(items.length / 2))]
+    : [items];
   rows.forEach((row) => {
     const r = document.createElement("div");
     r.className = "handrow";
     row.forEach((card) => {
       const el = cardEl(card.code);
-      el.dataset.id = card.id;
-      if (selected.has(card.id)) el.classList.add("sel");
-      if (!candidateOk(card)) el.classList.add("dim");
+      el.dataset.idx = card.idx;
+      if (selected.has(card.idx)) el.classList.add("sel");
+      if (inTribute && eligible.length > 0) {
+        if (eligible.includes(card.code)) el.classList.add("eligible");
+        else el.classList.add("dim");
+      } else if (!canPick) {
+        el.classList.add("dim");
+      }
       r.appendChild(el);
     });
     wrap.appendChild(r);
   });
-  $("#myCount").textContent = hand.length;
-  updateActions();
-}
-function mockTypeLabel(codes) {
-  const n = codes.length;
-  if (!n) return "请选牌";
-  const ranks = codes.map(rankOf);
-  const same = ranks.every((r) => r === ranks[0]);
-  if (n === 1) return "单张";
-  if (n === 2 && same) return "对子";
-  if (n === 3 && same) return "三同张";
-  if (n === 4 && codes.every((c) => c === "BJ" || c === "SJ")) return "四大天王";
-  if (n >= 4 && same) return n + "张炸弹";
-  if (n === 5) return "顺子 / 三带二（原型提示）";
-  if (n === 6) return "三连对 / 三同连张（原型提示）";
-  return "已选 " + n + " 张（原型提示，牌型以引擎为准）";
-}
-function updateActions() {
-  const sel = hand.filter((c) => selected.has(c.id));
-  const pill = $("#hintPill");
-  const btn = $("#playBtn");
-  if (state === "tribute" || state === "return") {
-    pill.textContent = sel.length === 1 ? "已选 " + sel[0].code : (state === "tribute" ? "选一张进贡" : "选一张 ≤10 还贡");
-    pill.classList.toggle("ok", sel.length === 1);
-    btn.textContent = state === "tribute" ? "确认进贡" : "确认还贡";
-    btn.disabled = sel.length !== 1;
-    $("#passBtn").classList.add("hidden");
-  } else {
-    pill.textContent = mockTypeLabel(sel.map((c) => c.code));
-    pill.classList.toggle("ok", sel.length > 0);
-    btn.textContent = "出牌";
-    btn.disabled = sel.length === 0;
-    $("#passBtn").classList.remove("hidden");
-  }
-  renderTributeSlot(sel);
-}
-function renderTributeSlot(sel) {
-  const slot = $("#tributeSlot");
-  if (!slot) return;
-  slot.innerHTML = "";
-  if (sel && sel.length === 1) slot.appendChild(cardEl(sel[0].code, "mini"));
-  else slot.innerHTML = `<div class="emptyslot">?</div>`;
-}
-function setState(next) {
-  state = next;
-  selected.clear();
-  document.querySelectorAll("#mockbar button").forEach((b) => b.classList.toggle("on", b.dataset.state === next));
-  const tc = $("#tributeCard");
-  if (next === "tribute" || next === "return") {
-    tc.classList.remove("hidden");
-    tc.innerHTML = next === "tribute"
-      ? `<h3>进贡阶段（单下）</h3><div class="flow">东方不败（我） ──▶ 南宫问天</div>
-         <div class="rule">选除红桃级牌（逢人配）外的最大单牌进贡</div>
-         <div class="slot" id="tributeSlot"></div>`
-      : `<h3>还贡阶段</h3><div class="flow">东方不败（我） ──▶ 北冥有鱼</div>
-         <div class="rule">选一张 ≤10 的单牌还贡（官方试行规则）</div>
-         <div class="slot" id="tributeSlot"></div>`;
-  } else tc.classList.add("hidden");
-  $("#settleOverlay").classList.toggle("hidden", next !== "settle");
-  if (next === "settle") renderRanks();
-  renderHand();
-}
-function renderRanks() {
-  const rows = [
-    ["头游", 0, "我方"], ["二游", 3, "对方 · 余4张"], ["三游", 2, "我方 · 余9张"], ["末游", 1, "对方 · 余13张"],
-  ];
-  $("#ranks").innerHTML = rows.map(([rank, i, sub]) =>
-    `<div class="rankrow"><span class="rankbadge">${rank}</span><img src="${SEATS[i].avatar}" alt="">
-     <span class="rname"><span class="teamdot ${SEATS[i].ally ? "ally" : "foe"}"></span>${SEATS[i].name}</span>
-     <span class="rsub">${sub}</span></div>`).join("");
 }
 
-// 选牌：点按 + 横向滑动多选（pointermove 命中，避开触控隐式捕获；只切 .sel 不重建 DOM）
+// 前端粗判（标注以服务端为准）：只给个大概牌型名
+function roughLabel(codes) {
+  const n = codes.length;
+  if (!n) return "";
+  const ranks = codes.map(rankOf);
+  const wilds = codes.filter(isWild).length;
+  const same = ranks.every((r) => r === ranks[0]) || wilds > 0 &&
+    ranks.filter((r) => r !== level()).every((r, _, a) => r === a[0]);
+  let label;
+  if (n === 1) label = "单张";
+  else if (n === 2 && same) label = "对子";
+  else if (n === 3 && same) label = "三同张";
+  else if (n === 4 && codes.every((c) => c === "BJ" || c === "RJ")) label = "四大天王";
+  else if (n >= 4 && same) label = n + "张炸弹";
+  else if (n === 5) label = "顺子/三带二/同花顺";
+  else if (n === 6) label = "三连对/钢板";
+  else label = "已选" + n + "张";
+  let note = "（粗判，以服务端为准）";
+  if (view && view.lastPlay && view.phase === "playing" && view.myTurn &&
+      n !== view.lastPlay.cards.length && !(n >= 4 && same)) {
+    note = "（张数与上家不同，炸弹除外）";
+  }
+  if (wilds) note += " 逢人配由服务端取最强解释";
+  return label + note;
+}
+
+// ---------- 操作区 ----------
+
+function renderActions() {
+  const pill = $("#hintPill");
+  const playBtn = $("#playBtn");
+  const passBtn = $("#passBtn");
+  const hintBtn = $("#hintBtn");
+  const cd = $("#cdBox");
+  const sel = selectedCodes();
+  cd.innerHTML = "";
+  const deadline = view && view.turnDeadline ? view.turnDeadline : null;
+  const cdHtml = deadline ? `<span data-deadline="${deadline}">${cdSeconds(deadline)}s</span>` : "";
+
+  if (!view) {
+    pill.textContent = "等待开局";
+    pill.classList.remove("ok");
+    playBtn.disabled = true; passBtn.disabled = true; hintBtn.disabled = true;
+    return;
+  }
+  if (view.phase === "tribute" || view.phase === "return") {
+    const mine = Array.isArray(view.eligibleCards) && view.eligibleCards.length > 0;
+    playBtn.textContent = view.phase === "tribute" ? "确认进贡" : "确认还贡";
+    playBtn.disabled = !(mine && sel.length === 1);
+    passBtn.classList.add("hidden");
+    hintBtn.classList.add("hidden");
+    pill.textContent = mine
+      ? (sel.length === 1 ? `已选 ${sel[0]}，点确认` : (view.phase === "tribute" ? "选一张最大牌进贡" : "选一张 ≤10 还贡"))
+      : (view.phase === "tribute" ? "等待他人进贡…" : "等待他人还贡…");
+    pill.classList.toggle("ok", mine && sel.length === 1);
+    cd.innerHTML = cdHtml;
+    return;
+  }
+  playBtn.textContent = "出牌";
+  passBtn.classList.remove("hidden");
+  hintBtn.classList.remove("hidden");
+  if (view.phase === "over" || view.phase === "matchOver") {
+    playBtn.disabled = true; passBtn.disabled = true; hintBtn.disabled = true;
+    pill.textContent = view.phase === "over" ? "本副结束" : "整场结束";
+    pill.classList.remove("ok");
+    cd.innerHTML = view.phase === "over" ? cdHtml : "";
+    return;
+  }
+  // playing
+  const myTurn = !!view.myTurn;
+  playBtn.disabled = !(myTurn && sel.length > 0);
+  passBtn.disabled = !(myTurn && view.canPass);
+  hintBtn.disabled = !myTurn;
+  if (sel.length > 0) {
+    pill.textContent = roughLabel(sel);
+    pill.classList.add("ok");
+  } else if (myTurn) {
+    pill.textContent = view.hint
+      ? `轮到你 · 可出${view.hint.combo ? view.hint.combo.label : ""}`
+      : (view.canPass ? "压不过上家，建议不出" : "轮到你领出");
+    pill.classList.add("ok");
+  } else {
+    const me = view.players[mySeat];
+    pill.textContent = me && me.rank
+      ? `已出完（${RANK_LABEL[me.rank]}），等待本副结束`
+      : `等待 ${seatName(view.turn)} 出牌…`;
+    pill.classList.remove("ok");
+  }
+  cd.innerHTML = cdHtml;
+}
+
+// ---------- 大厅 / 结算 / 顶栏 ----------
+
+function renderLobbyBar() {
+  const bar = $("#lobbyBar");
+  const r = roomInfo || {};
+  if (view && view.phase !== "matchOver") { bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  const seats = (lobby && lobby.seats) || r.seats || [];
+  const count = seats.filter(Boolean).length;
+  const aiCount = (r.aiSeats || []).filter(Boolean).length;
+  const empty = seats.filter((n) => !n).length;
+  const hint = $("#lobbyHint");
+  const startBtn = $("#startBtn");
+  if (view && view.phase === "matchOver") {
+    hint.textContent = "整场结束，可在结算框再来一场";
+    startBtn.classList.add("hidden");
+  } else if (count < 4) {
+    hint.textContent = `房主：${hostLabel()}；等待玩家加入（${count}/4，四人齐开局，可加 AI 陪玩）…`;
+    startBtn.classList.add("hidden");
+  } else if (canIStart()) {
+    hint.textContent = `房主：${hostLabel()}${r.youAreHost ? "（你）" : "（未在线，你可代开）"}；四人齐，${seatName(r.nextDealer)} 首副领出`;
+    startBtn.classList.remove("hidden");
+    startBtn.textContent = r.youAreHost ? "开始牌局（房主）" : "代开牌局";
+  } else {
+    hint.textContent = `房主：${hostLabel()}，等待房主开局…`;
+    startBtn.classList.add("hidden");
+  }
+  const aiBtns = $("#aiBtns");
+  aiBtns.innerHTML = "";
+  if (canManageAi()) {
+    if (empty > 0) {
+      const b = document.createElement("button");
+      b.textContent = "🤖 加入 AI";
+      b.onclick = () => send({ t: "addai" });
+      aiBtns.appendChild(b);
+    }
+    if (aiCount > 0) {
+      const b = document.createElement("button");
+      b.textContent = "移除 AI";
+      b.onclick = () => send({ t: "removeai" });
+      aiBtns.appendChild(b);
+    }
+  } else if (aiCount > 0) {
+    aiBtns.innerHTML = `<span class="dim">🤖 AI 陪玩 ${aiCount} 位</span>`;
+  }
+}
+
+function renderSettle() {
+  const ov = $("#settleOverlay");
+  if (!view || (view.phase !== "over" && view.phase !== "matchOver") || !view.lastResult) {
+    ov.classList.add("hidden");
+    return;
+  }
+  const res = view.lastResult;
+  const key = view.phase + ":" + res.deal;
+  if (settleDismissedKey === key) { ov.classList.add("hidden"); return; }
+  const myTeam = mySeat >= 0 ? mySeat % 2 : 0;
+  const winSide = res.winnerTeam === myTeam ? "我方" : "对方";
+  const partnerRank = res.ranks[(res.finishOrder[0] + 2) % 4];
+  const kindLabel = res.doubleDown ? "双下" : partnerRank === 3 ? "一三" : "一四";
+  const levels = res.levelsAfter;
+  const myLevel = levels[myTeam], foeLevel = levels[1 - myTeam];
+  let title, axis, nextInfo;
+  if (view.phase === "matchOver") {
+    title = `🏆 ${winSide}打过 A，整场获胜！`;
+    axis = `我方 ${myLevel} · 对方 ${foeLevel} · 共 ${view.history ? view.history.length : "?"} 副`;
+    nextInfo = "再来一场将重置双方级数，从 2 打起";
+  } else {
+    title = `${winSide}${kindLabel}，升 ${res.upgrade} 级`;
+    axis = `我方 ${myLevel} · 对方 ${foeLevel}（本副打 ${res.levelPlayed}${res.aFail ? "，打 A 未过留 A" : ""}）`;
+    nextInfo = res.doubleDown
+      ? "下副双贡：双下两人各进最大牌（握两大王可抗贡）"
+      : "下副单贡：末游进贡上游最大牌，还贡 ≤10（握两大王可抗贡）";
+  }
+  const rows = res.finishOrder.map((seat) => {
+    const p = view.players[seat];
+    const revealed = p && p.revealedHand && p.revealedHand.length
+      ? `<div class="revealedrow">${p.revealedHand.map((c) => cardEl(c, "mini").outerHTML).join("")}</div>`
+      : "";
+    return `<div class="rankrow"><span class="rankbadge">${RANK_LABEL[res.ranks[seat]]}</span>` +
+      `<img src="${SEAT_AVATARS[seat]}" alt="">` +
+      `<span class="rname"><span class="teamdot ${isAlly(seat) ? "ally" : "foe"}"></span>${escapeHtml(seatName(seat))}${seat === mySeat ? "（我）" : ""}</span>` +
+      `<span class="rsub">${isAlly(seat) ? "我方" : "对方"}${p && p.handCount ? ` · 余${p.handCount}张` : ""}</span></div>` + revealed;
+  }).join("");
+  const canNext = canIStart() || (roomInfo && (roomInfo.youAreHost || !roomInfo.hostOnline));
+  const deadline = view.turnDeadline;
+  $("#settleBox").innerHTML =
+    `<h2>${title}</h2><div class="axis">${axis}</div>` +
+    `<div class="ranks">${rows}</div><p class="next">${nextInfo}</p>` +
+    `<div class="settlebtns">` +
+    (canNext
+      ? `<button class="primary" id="nextBtn">${view.phase === "matchOver" ? "再来一场" : "下一副"}` +
+        `${roomInfo && roomInfo.youAreHost ? "（房主）" : "（代开）"}</button>` +
+        `${view.phase === "over" && deadline ? `<span class="dim"><span data-deadline="${deadline}">${cdSeconds(deadline)}s</span> 后自动开</span>` : ""}`
+      : `<span class="dim">等待房主（${escapeHtml(hostLabel())}）${view.phase === "matchOver" ? "再来一场" : "开下一副"}` +
+        `${view.phase === "over" && deadline ? `，<span data-deadline="${deadline}">${cdSeconds(deadline)}s</span> 后自动开` : ""}…</span>`) +
+    `<button id="viewBtn">查看牌桌</button><a class="back" href="/">返回大厅</a></div>`;
+  ov.classList.remove("hidden");
+  const nb = $("#nextBtn");
+  if (nb) nb.onclick = () => send({ t: "act", type: "next" });
+  $("#viewBtn").onclick = () => { settleDismissedKey = key; ov.classList.add("hidden"); };
+}
+
+function render() {
+  $("#roomTag").textContent = "房间 " + roomCode;
+  // 手牌变化（出牌成功/进贡还贡交换）清选中；他人动作不影响我的选中
+  const handKey = view && Array.isArray(view.hand) ? view.hand.join(",") + "|" + view.phase : "";
+  if (handKey !== lastHandKey) {
+    selected.clear();
+    lastHandKey = handKey;
+  }
+  const pill = $("#levelPill");
+  if (view) {
+    const myTeam = mySeat >= 0 ? mySeat % 2 : 0;
+    pill.textContent = `第${view.deal + 1}副 · 本副打 ${view.level} · 我方 ${view.levels[myTeam]} | 对方 ${view.levels[1 - myTeam]}`;
+  } else {
+    pill.textContent = "掼蛋 · 等待开局";
+  }
+  const autoOn = !!(roomInfo && roomInfo.autoSeats && mySeat >= 0 && roomInfo.autoSeats[mySeat]);
+  const ab = $("#autoBtn");
+  ab.textContent = autoOn ? "🤖 托管中（点取消）" : "🤖 托管";
+  ab.classList.toggle("primary", autoOn);
+  renderLobbyBar();
+  renderSeats();
+  renderPlays();
+  renderTribute();
+  renderHand();
+  renderActions();
+  renderSettle();
+  const me = view && view.players ? view.players[mySeat] : null;
+  $("#myBar").innerHTML = mySeat >= 0
+    ? `<span class="teamdot ally"></span>${escapeHtml(seatName(mySeat))}（我）` +
+      (me ? ` · 余 <b>${me.handCount}</b> 张${me.reported ? " · <b class='reported'>报牌！</b>" : ""}` +
+        `${me.rank ? ` · ${RANK_LABEL[me.rank]}` : ""}` : " · 已入座")
+    : "";
+  $("#log").innerHTML = view && view.log
+    ? view.log.slice(-4).map((l) => `<div>${escapeHtml(l)}</div>`).join("")
+    : "";
+}
+
+// ---------- 选牌：点按 + 横向滑动多选（只切 .sel 不重建 DOM） ----------
+
 let sweeping = null;
 function cardAt(e) {
   const el = document.elementFromPoint(e.clientX, e.clientY);
@@ -207,55 +622,75 @@ function cardAt(e) {
 $("#hand").addEventListener("pointerdown", (e) => {
   const el = cardAt(e);
   if (!el) return;
-  const id = Number(el.dataset.id);
-  sweeping = selected.has(id) ? "off" : "on";
-  applySelect(id, sweeping);
+  const idx = Number(el.dataset.idx);
+  sweeping = selected.has(idx) ? "off" : "on";
+  applySelect(idx, sweeping);
   e.preventDefault();
 });
 $("#hand").addEventListener("pointermove", (e) => {
   if (!sweeping || !(e.buttons & 1)) return;
-  if (state === "tribute" || state === "return") return; // 单选阶段不滑选
+  if (view && (view.phase === "tribute" || view.phase === "return")) return;
   const el = cardAt(e);
-  if (el) applySelect(Number(el.dataset.id), sweeping);
+  if (el) applySelect(Number(el.dataset.idx), sweeping);
 });
 const endSweep = () => { sweeping = null; };
 addEventListener("pointerup", endSweep);
 addEventListener("pointercancel", endSweep);
 addEventListener("blur", endSweep);
-function applySelect(id, mode) {
-  if (state === "tribute" || state === "return") {
+function applySelect(idx, mode) {
+  if (view && (view.phase === "tribute" || view.phase === "return")) {
     selected.clear();
     document.querySelectorAll(".hand .pcard.sel").forEach((el) => el.classList.remove("sel"));
   }
-  if (mode === "on") selected.add(id); else selected.delete(id);
-  const el = document.querySelector(`.hand .pcard[data-id="${id}"]`);
-  if (el) el.classList.toggle("sel", selected.has(id));
-  updateActions();
+  if (mode === "on") selected.add(idx); else selected.delete(idx);
+  const el = document.querySelector(`.hand .pcard[data-idx="${idx}"]`);
+  if (el) el.classList.toggle("sel", selected.has(idx));
+  renderActions();
+  renderTributeSlot();
 }
+
+// ---------- 按钮 ----------
 
 $("#sortBtn").addEventListener("click", () => {
   sortMode = sortMode === "rank" ? "suit" : "rank";
-  $("#sortBtn").textContent = "理牌：" + (sortMode === "rank" ? "按点数" : "按花色");
+  $("#sortBtn").textContent = "理牌·" + (sortMode === "rank" ? "点数" : "花色");
   renderHand();
 });
-$("#passBtn").addEventListener("click", () => { console.log("[guandan-proto] action", { type: "pass" }); playSlot($("#play0"), null); selected.clear(); renderHand(); });
-$("#playBtn").addEventListener("click", () => {
-  const sel = hand.filter((c) => selected.has(c.id));
-  if (!sel.length) return;
-  const action = { type: state === "play" ? "play" : state, cards: sel.map((c) => c.code) };
-  const wilds = sel.filter((c) => isWild(c.code)).length;
-  if (wilds) action.choice = Array(wilds).fill(LEVEL).join(","); // 逢人配配点占位，联调时由玩家选
-  console.log("[guandan-proto] action", action);
-  if (state === "play") playSlot($("#play0"), action.cards, mockTypeLabel(action.cards));
-  hand = hand.filter((c) => !selected.has(c.id));
+$("#hintBtn").addEventListener("click", () => {
+  if (!view || !view.myTurn) return;
   selected.clear();
-  if (state !== "play") setState("play"); else renderHand();
+  if (view.hint && Array.isArray(view.hint.cards)) {
+    const need = [...view.hint.cards];
+    (view.hand || []).forEach((code, idx) => {
+      const i = need.indexOf(code);
+      if (i >= 0) { selected.add(idx); need.splice(i, 1); }
+    });
+  } else {
+    showToast("压不过上家，建议不出");
+  }
+  renderHand();
+  renderActions();
 });
-document.querySelectorAll("#mockbar button").forEach((b) =>
-  b.addEventListener("click", () => setState(b.dataset.state)));
-$("#viewBtn").addEventListener("click", () => setState("play"));
-$("#nextBtn").addEventListener("click", () => setState("tribute"));
+$("#passBtn").addEventListener("click", () => send({ t: "act", type: "pass" }));
+$("#playBtn").addEventListener("click", () => {
+  if (!view) return;
+  const cards = selectedCodes();
+  if (!cards.length) return;
+  if (view.phase === "tribute" || view.phase === "return") {
+    send({ t: "act", type: view.phase, cards: [cards[0]] });
+  } else if (view.phase === "playing") {
+    // 选中恰为提示牌时透传引擎 choice（逢人配配点），自选则由引擎取最强解释
+    const hint = view.hint;
+    const sameAsHint = hint && Array.isArray(hint.cards) &&
+      [...cards].sort().join() === [...hint.cards].sort().join();
+    send({ t: "act", type: "play", cards, ...(sameAsHint && hint.choice ? { choice: hint.choice } : {}) });
+  }
+});
+$("#startBtn").addEventListener("click", () => send({ t: "start" }));
+$("#autoBtn").addEventListener("click", () => {
+  const on = !!(roomInfo && roomInfo.autoSeats && mySeat >= 0 && roomInfo.autoSeats[mySeat]);
+  send({ t: "auto", on: !on });
+});
 
-renderSeats();
-renderPlays();
-setState("play");
+$("#roomTag").textContent = "房间 " + roomCode;
+connect();
