@@ -1063,3 +1063,46 @@ button.gamecard:hover { border-color: #d8a13a; }
   #board .topbar .connstatus { display: none; }
   #board .topbar .leavebtn { padding: 4px 7px; }
 }
+
+/* ===== 2027-01-01 全页面遮挡/溢出排查修复 ===== */
+/* 桌面高度预算与 body 上下 padding(20+20) 对齐，消除常驻纵向滚动 */
+@media (min-width: 1024px) {
+  #board:not(.hidden) { height: calc(100dvh - 40px); }
+  /* debug 三栏中列窄：手牌按列宽均分，不溢入右侧日志栏 */
+  body.debug #board .hand .tile { width: min(56px, calc(100% / 14 - 4px)); margin: 2px; }
+  /* 副露/明牌角区不跨中线盖左右座位卡，超限内部滚动而非裁切 */
+  .meldcorner { overflow-y: auto; scrollbar-width: thin; }
+  .meldcorner.pos-top { max-height: calc(50% - 82px); }
+  .meldcorner.pos-left { max-height: calc(50% - 82px); }
+  .meldcorner.pos-right, .meldcorner.pos-bottom { max-height: calc(50% - 16px); }
+}
+/* 手机 debug 日志浮层改贴顶（顶栏下），不盖手牌与结算按钮 */
+@media (max-width: 900px) and (orientation: portrait),
+       (max-height: 540px) and (orientation: landscape) {
+  body.debug #log {
+    top: calc(max(4px, env(safe-area-inset-top)) + 40px); bottom: auto;
+    max-height: 32%; z-index: 60;
+  }
+  /* 分区超限内部滚动兜底（多副露+明牌），不挤压牌河 */
+  .zone-left, .zone-right { min-height: 0; overflow-y: auto; scrollbar-width: none; }
+}
+/* 窄屏顶栏：托管中长文案不被 flex 挤压裁切 */
+@media (max-width: 400px) and (orientation: portrait) {
+  #board .topbar { gap: 4px; }
+  #board .topbar .autobtn { flex: none; white-space: nowrap; font-size: 12px; padding: 4px 6px; }
+  #board .topbar .leavebtn { flex: none; white-space: nowrap; font-size: 12px; padding: 4px 6px; }
+  #roomTag { font-size: 12px; }
+}
+/* 大厅窄屏：房间号行可换行，输入框不挤按钮文字 */
+@media (max-width: 640px) {
+  #login { padding-left: 12px; padding-right: 12px; box-sizing: border-box; }
+  #login .row { flex-wrap: wrap; }
+  #login .row input { flex: 1 1 150px; min-width: 0; }
+  #login .row button { flex: none; white-space: nowrap; }
+}
+@media (max-width: 900px) and (orientation: portrait) {
+  body.debug #log { top: calc(max(4px, env(safe-area-inset-top)) + 84px); max-height: 26%; }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  body.debug #log { top: calc(max(4px, env(safe-area-inset-top)) + 64px); max-height: 30%; }
+}

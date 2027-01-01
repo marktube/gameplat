@@ -620,7 +620,7 @@ function render() {
         `${me.rank ? ` · ${RANK_LABEL[me.rank]}` : ""}` : " · 已入座")
     : "";
   $("#log").innerHTML = view && view.log
-    ? view.log.slice(-4).map((l) => `<div>${escapeHtml(l)}</div>`).join("")
+    ? view.log.slice(-12).map((l) => `<div>${escapeHtml(l)}</div>`).join("")
     : "";
 }
 
@@ -718,6 +718,28 @@ $("#autoBtn").addEventListener("click", () => {
   const on = !!(roomInfo && roomInfo.autoSeats && mySeat >= 0 && roomInfo.autoSeats[mySeat]);
   send({ t: "auto", on: !on });
 });
+
+// ---------- debug 日志（默认隐藏，🐞 / D 键 / ?debug=1 打开，与卡五星共用开关） ----------
+function setDebug(on) {
+  document.body.classList.toggle("debug", on);
+  try { localStorage.setItem("gameplat:debug", on ? "1" : "0"); } catch {}
+}
+(function initDebug() {
+  const q = new URLSearchParams(location.search).get("debug");
+  let on = false;
+  try { on = localStorage.getItem("gameplat:debug") === "1"; } catch {}
+  if (q === "1") on = true;
+  if (q === "0") on = false;
+  setDebug(on);
+  const b = $("#debugBtn");
+  if (b) b.onclick = () => setDebug(!document.body.classList.contains("debug"));
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "d" || e.key === "D") &&
+        !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) {
+      setDebug(!document.body.classList.contains("debug"));
+    }
+  });
+})();
 
 $("#roomTag").textContent = "房间 " + roomCode;
 connect();

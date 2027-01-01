@@ -260,3 +260,101 @@ button:disabled { opacity: .45; }
   .hintpill { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .actions button { white-space: nowrap; flex: none; }
 }
+
+/* ---- debug 日志：默认隐藏（与卡五星一致），🐞/D/?debug=1 打开 ---- */
+.debugbtn { padding: 6px 8px; font-size: 15px; opacity: .55; background: transparent; flex: none; }
+.debugbtn:hover { opacity: 1; }
+body:not(.debug) #log { display: none !important; }
+body.debug #log {
+  display: block; flex: none; max-height: 132px; overflow-y: auto;
+  background: #0c1714; border: 1px solid #2e4a41; border-radius: 10px;
+  padding: 6px 10px; margin-top: 4px; font-size: 12px; color: #9db8ad;
+}
+@media (max-width: 640px) {
+  .debugbtn { min-width: 36px; min-height: 36px; }
+  /* 手机 debug 日志浮层贴底，不挤压牌桌；可滚动，🐞 再点关闭 */
+  body.debug #log {
+    position: fixed; left: 6px; right: 6px; bottom: 6px; z-index: 70;
+    max-height: 34svh; margin: 0; background: #0c1714f2;
+    box-shadow: 0 8px 24px rgba(0,0,0,.55);
+  }
+}
+
+/* ===== 2027-01-01 全页面遮挡/溢出排查修复 ===== */
+/* 进贡卡不溢出牌桌：限高内部滚动 */
+.tributecard { max-height: calc(100% - 12px); overflow-y: auto; }
+/* 手机 debug 日志浮层贴顶（顶栏+级数行下），不盖手牌/确认按钮 */
+@media (max-width: 640px) {
+  body.debug #log { top: 92px; bottom: auto; max-height: 30svh; }
+  /* 顶栏紧凑：退出+房号+托管+🐞 一行，级数胶囊第二行，不折三行 */
+  .topbar { gap: 6px; }
+  .back { padding: 5px 8px; font-size: 12px; white-space: nowrap; flex: none; }
+  .roomtag { font-size: 12px; flex: none; }
+  .autobtn { padding: 6px 8px; font-size: 12px; max-width: 118px; overflow: hidden; text-overflow: ellipsis; }
+}
+/* 矮横屏（844x390 等）：debug 日志浮层不挤压牌桌；进贡卡/结算框紧凑适配 */
+@media (max-height: 540px) and (orientation: landscape) {
+  body.debug #log {
+    position: fixed; top: 48px; right: 6px; left: auto; z-index: 70;
+    width: min(430px, 62vw); max-height: 42svh; margin: 0;
+    background: #0c1714f2; box-shadow: 0 8px 24px rgba(0,0,0,.55);
+  }
+  .tributecard { top: 50%; padding: 10px 14px; }
+  .tributecard h3 { margin-bottom: 4px; font-size: 15px; }
+  .tributecard .flow { font-size: 13px; margin-bottom: 4px; }
+  .tributecard .rule { font-size: 12px; margin-bottom: 6px; }
+  .tributecard .slot { min-height: 52px; }
+  .settlebox { padding: 12px 18px; max-height: 94svh; }
+  .settlebox h2 { font-size: 18px; margin-bottom: 4px; }
+  .axis { margin-bottom: 8px; }
+  .ranks { gap: 4px; margin-bottom: 8px; }
+  .rankrow { padding: 3px 10px 3px 4px; }
+  .rankrow img { width: 26px; height: 26px; }
+  .next { margin-bottom: 10px; }
+  .revealedrow .pcard.mini { width: 32px; height: 45px; }
+}
+/* 窄屏操作行与结算行紧凑，不横向溢出 */
+@media (max-width: 400px) {
+  .actions { gap: 4px; }
+  .actions button { padding: 7px 7px; font-size: 12px; }
+  .hintpill { max-width: 26vw; padding: 4px 7px; font-size: 11px; }
+  .cdbox { min-width: 24px; font-size: 13px; }
+  .rankrow { gap: 6px; padding: 5px 8px 5px 4px; font-size: 13px; }
+  .rankrow img { width: 28px; height: 28px; }
+  .rankrow .rname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rankrow .rsub { white-space: nowrap; flex: none; }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  body.debug #log { width: min(380px, 46vw); max-height: 30svh; }
+}
+/* 矮横屏整体收紧：手牌/操作/座位缩小，牌桌保底高度 */
+@media (max-height: 540px) and (orientation: landscape) {
+  .topbar { padding: 2px; gap: 8px; }
+  .levelpill { font-size: 13px; padding: 3px 12px; }
+  .seat img { width: 32px; height: 32px; }
+  .seat .sname { font-size: 12px; }
+  .seat-left, .seat-right { top: 30%; }
+  .plays { inset: 52px 140px 4px; }
+  .actions { padding: 6px 2px 2px; gap: 6px; }
+  .actions button { padding: 7px 12px; font-size: 14px; }
+  .mybar { font-size: 12px; padding: 1px 4px; }
+  .hand { padding: 14px 2px 4px; }
+  .hand .pcard { width: 52px; height: 74px; margin-left: -27px; border-radius: 7px; }
+  .hand .pcard:first-child { margin-left: 0; }
+  .hand .pcard .corner { left: 3px; width: 19px; }
+  .hand .pcard .corner .rank { font-size: 16px; }
+  .hand .pcard .corner .rank.ten { font-size: 13px; }
+  .hand .pcard .corner .suit { font-size: 13px; }
+  .hand .pcard .center { font-size: 30px; }
+  .hand .pcard .facebadge { width: 32px; height: 44px; font-size: 24px; }
+  .hand .pcard.joker .center { font-size: 16px; }
+  .hand .pcard.sel { transform: translateY(-14px); }
+  body.debug #log { top: 44px; width: min(340px, 40vw); max-height: 24svh; }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .centerbadge { font-size: 16px; padding: 5px 10px; }
+  .pcard.mini { width: 36px; height: 50px; }
+  .playslot { min-height: 52px; }
+  .playslot .pcard { margin-left: -18px; }
+  .playslot .pcard:first-child { margin-left: 0; }
+}
