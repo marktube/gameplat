@@ -173,7 +173,10 @@ def _visible_counts(v: dict) -> List[int]:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
                 vis[idx] += 1
+    learner = v.get("yourSeat", 0)
     for p in v.get("players") or []:
+        if p.get("seat") == learner:
+            continue  # 自己的 revealedHand 与 hand 重复，跳过防双扣
         for t in p.get("revealedHand") or []:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
@@ -210,7 +213,7 @@ K_LAST_DISCARDS = 8
 OBS_DIM = (
     21          # 手牌计数（不含 drawnTile）
     + 21        # drawnTile 分离（身份保留）
-    + 66        # 副露 3 相对座位 × (21 bitmap + 1 隐藏暗杠旗)
+    + 129       # 副露 3 相对座位 × (peng 21 + gang 21 + 隐藏暗杠旗 1)
     + 63        # 弃牌河 3 相对座位 × 21 计数
     + K_LAST_DISCARDS * (21 + 3)   # 最近 8 张弃牌（全局时序）：牌 + 相对座位
     + 21        # 可见剩余牌计数（扣明牌对手 revealedHand）
@@ -235,22 +238,26 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
     parts.append(_tile21(hand))
     parts.append(_tile21_binary([drawn] if drawn else []))
 
-    # 副露 3 相对座位 × (21 bitmap + 1 隐藏暗杠旗)
-    melds_vec = np.zeros(3 * (N_TILES + 1), dtype=np.float32)
+    # 副露 3 相对座位 × (peng 21 + gang 21 + 隐藏暗杠旗 1)：分类型编码
+    melds_vec = np.zeros(3 * (N_TILES * 2 + 1), dtype=np.float32)
     for m in v.get("meldsAll") or []:
         s = m.get("seat")
         if s is None:
             continue
-        base_idx = rel(s) * (N_TILES + 1)
+        base_idx = rel(s) * (N_TILES * 2 + 1)
         tiles = m.get("tiles") or []
         is_hidden_an = m.get("kind") == "an" and any(t == "back" for t in tiles)
         if is_hidden_an:
-            melds_vec[base_idx + N_TILES] = 1.0  # 隐藏暗杠旗（牌面不可见）
+            melds_vec[base_idx + N_TILES * 2] = 1.0
         else:
+            sub = 0 if m.get("type") == "peng" else N_TILES  # peng/gang 分区
+            kind = m.get("kind")
+            if kind in ("ming", "bu", "an"):
+                sub = N_TILES  # 明杠/补杠/自己的暗杠都入 gang 区
             for t in tiles:
                 idx = TILE_TO_ID.get(t)
                 if idx is not None:
-                    melds_vec[base_idx + idx] = 1.0
+                    melds_vec[base_idx + sub + idx] = 1.0
     parts.append(melds_vec)
 
     # 弃牌河 3×21 计数（view.discards = Tile[][]，下标即座位）
@@ -292,6 +299,8 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
             if idx is not None:
                 visible[idx] += 1
     for p in v.get("players") or []:
+        if p.get("seat") == learner_seat:
+            continue  # 自己 revealedHand 与 hand 重复
         for t in p.get("revealedHand") or []:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
@@ -319,7 +328,7 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
             if 0 <= slot < 2:
                 rh = p.get("revealedHand") or []
                 rt = p.get("revealedTing") or []
-                opp_vec[slot * (N_TILES * 2):slot * (N_TILES * 2) + N_TILES] = _tile21_binary(rh)
+                opp_vec[slot * (N_TILES * 2):slot * (N_TILES * 2) + N_TILES] = _tile21(rh)  # 计数编码
                 opp_vec[slot * (N_TILES * 2) + N_TILES:slot * (N_TILES * 2) + 2 * N_TILES] = _tile21_binary(rt)
     parts.append(liang_vec)
     parts.append(opp_vec)
@@ -389,8 +398,9 @@ class EnvClient:
     """单环境客户端：一个 Node env-runner 进程 = 一个牌局槽位"""
 
     def __init__(self, runner_path: str = "scripts/env-runner.ts", cwd: str = ".",
-                 tsx_path: str = None):
+                 tsx_path: str = None, shaping: bool = True):
         tsx = tsx_path or TSX_PATH
+        self.shaping = shaping
         self.proc = subprocess.Popen(
             [tsx, runner_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, bufsize=1, cwd=cwd)
@@ -420,14 +430,15 @@ class EnvClient:
             # 禁止回落 runner 的 seed=1：自增确定性序列
             self._games_played += 1
             seed = (self._seed_seq if self._seed_seq is not None else 1) \
-                + self._games_played * 104729
+                + self._games_played * 104729  # 局数增量（与环境偏移互质，不撞种）
         msg = {"cmd": "reset", "round": self.round, "learnerSeat": self.learner_seat,
                "seed": int(seed)}
         r = self._rpc(msg)
         self.game_id = r["gameId"]
         self._last_view = r["obs"]
         self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
-        self._prev_shanten = None
+        # 初态势初始化：首步即有 Φ(s0)，无塑形丢失
+        self._prev_shanten = shanten_of_view(r["obs"], self.learner_seat)
         obs = view_to_obs(r["obs"], self.learner_seat)
         info = {"raw": r["obs"]}
         if r.get("done"):
@@ -451,12 +462,13 @@ class EnvClient:
         if not r["done"]:
             cur_sh = shanten_of_view(r["obs"], self.learner_seat)
             prev_sh = self._prev_shanten if self._prev_shanten is not None else cur_sh
-            phi_prev = -0.02 * prev_sh
-            phi_cur = -0.02 * cur_sh
-            reward += gamma * phi_cur - phi_prev
+            if self.shaping:
+                phi_prev = -0.02 * prev_sh
+                phi_cur = -0.02 * cur_sh
+                reward += gamma * phi_cur - phi_prev
             self._prev_shanten = cur_sh
         else:
-            if self._prev_shanten is not None:
+            if self.shaping and self._prev_shanten is not None:
                 # 终局 Φ=0：本转移补 γ*0 - Φ(s_last) = +0.02*shanten
                 reward += -(-0.02 * self._prev_shanten)
             self._prev_shanten = None
@@ -484,15 +496,15 @@ class ParallelEnvs:
     """并行多环境；终局自动轮换庄家重置（gym auto-reset 语义）"""
 
     def __init__(self, n: int, runner_path: str = "scripts/env-runner.ts", cwd: str = ".",
-                 base_seed: int = 0, tsx_path: str = None):
-        self.envs = [EnvClient(runner_path, cwd, tsx_path) for _ in range(n)]
+                 base_seed: int = 0, tsx_path: str = None, shaping: bool = True):
+        self.envs = [EnvClient(runner_path, cwd, tsx_path, shaping) for _ in range(n)]
         self.n = n
         self.rounds = [0] * n
         for i, e in enumerate(self.envs):
-            e._seed_seq = base_seed + i * 104729  # 每环境独立种子序列
+            e._seed_seq = base_seed + i * 7919  # 环境偏移（质数，与局数增量 104729 互质）
         self.obs_list = []
         for i, e in enumerate(self.envs):
-            o, _ = e.reset(base_seed + i * 104729, round=0)
+            o, _ = e.reset(base_seed + i * 7919, round=0)
             self.obs_list.append(o)
 
     def reset_all(self):

@@ -24,6 +24,26 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from env_client import ParallelEnvs, ACTION_DIM, OBS_DIM, TSX_PATH
 
 
+
+
+def compute_gae(rew_buf, val_buf, done_buf, boot_val, gamma, gae_lambda):
+    """分轨 GAE（[T, N]），done_buf[t]=1 表示转移 t 终局（禁 bootstrap）。
+    独立函数便于回归测试直接 import 验证边界。"""
+    T, N = rew_buf.shape
+    adv = np.zeros((T, N), dtype=np.float32)
+    for i in range(N):
+        lastgae = 0.0
+        for t in reversed(range(T)):
+            nextnt = 1.0 - done_buf[t, i]
+            if t == T - 1:
+                nextval = boot_val[i]
+            else:
+                nextval = val_buf[t + 1, i]
+            delta = rew_buf[t, i] + gamma * nextval * nextnt - val_buf[t, i]
+            adv[t, i] = lastgae = delta + gamma * gae_lambda * nextnt * lastgae
+    return adv
+
+
 def layer_init(layer, std=np.sqrt(2), bias_const=0.0):
     torch.nn.init.orthogonal_(layer.weight, std)
     torch.nn.init.constant_(layer.bias, bias_const)
@@ -210,18 +230,8 @@ def main():
             f = agent.body(x_last)
             boot_val = agent.critic(f).squeeze(-1).cpu().numpy()  # [N]
 
-        adv_buf = np.zeros((args.rollout_steps, N), dtype=np.float32)
-        for i in range(N):
-            lastgae = 0.0
-            for t in reversed(range(args.rollout_steps)):
-                # done_buf[t]=1 表示转移 t 终局：s_{t+1} 是新一局首帧，禁 bootstrap
-                nextnt = 1.0 - done_buf[t, i]
-                if t == args.rollout_steps - 1:
-                    nextval = boot_val[i]  # last_obs 即当前真实状态（done 时被 nextnt 屏蔽）
-                else:
-                    nextval = val_buf[t + 1, i]
-                delta = rew_buf[t, i] + args.gamma * nextval * nextnt - val_buf[t, i]
-                adv_buf[t, i] = lastgae = delta + args.gamma * args.gae_lambda * nextnt * lastgae
+        adv_buf = compute_gae(rew_buf, val_buf, done_buf, boot_val,
+                              args.gamma, args.gae_lambda)
 
         # flatten（分轨后 flatten 保序：env 内连续）
         b_obs = torch.tensor(obs_buf.reshape(-1, OBS_DIM), device=device, dtype=torch.float32)

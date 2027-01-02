@@ -148,7 +148,12 @@ def test_reward_telescope():
 
 
 def test_shanten():
-    """向听数：听牌=0、乱牌=2、副露形态"""
+    """向听数：听牌=0、乱牌=2、副露形态 + 势函数初态"""
+    env = EnvClient(shaping=True)
+    obs, _ = env.reset(seed=777, round=0)
+    check("势函数初态（reset 后 _prev_shanten 已设）", env._prev_shanten is not None,
+          f"prev={env._prev_shanten}")
+    env.close()
     cases = [
         (['d2','d3','d4','d5','d6','b1','b2','b3','z1','z1','z1','d5','d5'], 0, 0),
         (['d4','d5','d6','b1','b2','b3','d5'], 2, 0),
