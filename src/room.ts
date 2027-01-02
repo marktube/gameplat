@@ -120,6 +120,13 @@ export class RoomDO {
           dealer: st.dealer,
         });
         this.engine.load(saved);
+        // 旧存档迁移：后增字段缺省（discardLog/revealTing 等），防 view/出牌 TypeError
+        const eng: any = this.engine;
+        if (eng.st) {
+          if (!Array.isArray(eng.st.discardLog)) eng.st.discardLog = [];
+          if (!Array.isArray(eng.st.liang)) eng.st.liang = eng.st.hands.map(() => false);
+          if (!Array.isArray(eng.st.lastWins)) eng.st.lastWins = [];
+        }
         this.points = pad(st.points ?? this.points, 0);
         this.round = st.round ?? st.deal ?? this.round;
       }
