@@ -1,153 +1,347 @@
 """
-Node env-runner 的 Python 适配层
-- EnvClient: 单进程持久连接（subprocess stdio）
-- 观测: TS view(0) JSON -> 317 维向量（与旧 kawuxing_env 兼容的接口）
-- 动作: 离散 0-37 -> TS EngineAction
+Node env-runner 的 Python 适配层 v8
+- EnvClient: 持久 stdio 连接（一个 Node 进程 = 一个牌局）
+- 观测: TS view JSON -> 座位相对向量（21 牌种压缩，~500 维）
+- 动作: 离散 id 直传（claim/discard 语义由 env-runner 按引擎状态转换，修 P0-1）
+- legalMask: 由 runner 下发（引擎状态唯一真源）
+- 奖励: runner 单源计算（杠分差 + 步数惩罚 + 终局）；
+        Python 只叠加势函数向听塑形 γΦ(s')-Φ(s)，Φ = -shanten（修往返刷分）
 """
 import json
+import os
 import subprocess
-import numpy as np
 from typing import Dict, List, Optional, Tuple
 
-TILE_TO_ID = {}
-for i in range(9):
-    TILE_TO_ID[f"d{i+1}"] = i
-for i in range(9):
-    TILE_TO_ID[f"b{i+1}"] = 9 + i
-TILE_TO_ID["z1"] = 18  # 红中
-TILE_TO_ID["z2"] = 19  # 发财
-TILE_TO_ID["z3"] = 20  # 白板
+import numpy as np
 
-OBS_DIM = 317  # 与旧环境一致
-TSX_PATH = '/home/yanchaoliu/.local/npm/bin/tsx'
-ACTION_DIM = 38  # 0-33 出牌, 34=hu, 35=angang, 36=bugang, 37=pass
+TSX_PATH = os.environ.get("KAWUXING_TSX", "tsx")
 
+# 21 牌种：d1-9=0-8, b1-9=9-17, z1/z2/z3=18-20
+TILE_TO_ID: Dict[str, int] = {}
+for _i in range(9):
+    TILE_TO_ID[f"d{_i+1}"] = _i
+for _i in range(9):
+    TILE_TO_ID[f"b{_i+1}"] = 9 + _i
+TILE_TO_ID["z1"] = 18
+TILE_TO_ID["z2"] = 19
+TILE_TO_ID["z3"] = 20
 ID_TO_TILE = {v: k for k, v in TILE_TO_ID.items()}
+N_TILES = 21
+
+# 动作空间 46：0-20 打牌, 21胡, 22暗杠, 23补杠, 24过, 25-45 明牌(t)
+A_HU, A_ANGANG, A_BUGANG, A_PASS, A_LIANG0 = 21, 22, 23, 24, 25
+ACTION_DIM = 46
+
+# 相对座位：rel = (s - learner + 3) % 3 -> 0=自己, 1=下家, 2=上家
 
 
-def _tile_vec(tiles: List[str]) -> np.ndarray:
-    vec = np.zeros(34, dtype=np.float32)
+def _rel(seat: int, learner: int) -> int:
+    return (seat - learner + 3) % 3
+
+
+def _tile21(tiles: List[str]) -> np.ndarray:
+    vec = np.zeros(N_TILES, dtype=np.float32)
     for t in tiles:
         idx = TILE_TO_ID.get(t)
         if idx is not None:
-            vec[idx] += 1
-    return vec / 4.0
+            vec[idx] += 1.0
+    return vec
 
 
-def view_to_obs(v: dict, seat: int = 0) -> np.ndarray:
-    """TS view JSON -> 317 维观测向量"""
-    parts = []
-    # 手牌 34（hand + drawnTile 分离，训练用合并计数）
+def _tile21_binary(tiles: List[str]) -> np.ndarray:
+    vec = np.zeros(N_TILES, dtype=np.float32)
+    for t in tiles:
+        idx = TILE_TO_ID.get(t)
+        if idx is not None:
+            vec[idx] = 1.0
+    return vec
+
+
+# ---------- 向听数（自己手牌，带缓存；通用胡型用于进度度量） ----------
+_SHANTEN_CACHE: Dict[Tuple[Tuple[int, ...], int], int] = {}
+
+
+def _hu_generic(cnt: List[int], melds_done: int) -> bool:
+    """4面子+任意对 或 七对（不限将=五），用于向听进度度量"""
+    need = 4 - melds_done
+    if need < 0:
+        return False
+    total = sum(cnt)
+    if total != 3 * need + 2:
+        return False
+
+    def decompose(c: List[int], m: int) -> bool:
+        total = sum(c)
+        if total == 0:
+            return m == 0
+        if m <= 0:
+            return False
+        for t in range(N_TILES):
+            if c[t] >= 3:
+                c[t] -= 3
+                if decompose(c, m - 1):
+                    c[t] += 3
+                    return True
+                c[t] += 3
+        for t in range(18):
+            if t % 9 <= 6 and c[t] > 0 and c[t + 1] > 0 and c[t + 2] > 0:
+                c[t] -= 1; c[t + 1] -= 1; c[t + 2] -= 1
+                if decompose(c, m - 1):
+                    c[t] += 1; c[t + 1] += 1; c[t + 2] += 1
+                    return True
+                c[t] += 1; c[t + 1] += 1; c[t + 2] += 1
+        return False
+
+    for p in range(N_TILES):
+        if cnt[p] >= 2:
+            cnt[p] -= 2
+            if decompose(cnt, need):
+                cnt[p] += 2
+                return True
+            cnt[p] += 2
+    if melds_done == 0 and sum(cnt) == 14 and all(v in (0, 2, 4) for v in cnt):
+        return True
+    return False
+
+
+def _shanten_13(ids: Tuple[int, ...], melds_done: int) -> int:
+    """输入为 ≡1 形态（len(ids) + 3*melds ≡ 1 mod 3，如 13 张无副露）"""
+    key = (ids, melds_done)
+    hit = _SHANTEN_CACHE.get(key)
+    if hit is not None:
+        return hit
+    # 形态校验：len + 3*melds ≡ 1 (mod 3)
+    if (len(ids) + 3 * melds_done - 1) % 3 != 0:
+        _SHANTEN_CACHE[key] = 2
+        return 2
+    ids_list = list(ids)
+
+    def as_counts(tile_ids: List[int]) -> List[int]:
+        c = [0] * N_TILES
+        for x in tile_ids:
+            c[x] += 1
+        return c
+
+    # 听牌：摸任一张能胡（通用胡）；此时 +1 张后 len+3m ≡ 2 ✓
+    for t in range(N_TILES):
+        if _hu_generic(as_counts(ids_list + [t]), melds_done):
+            _SHANTEN_CACHE[key] = 0
+            return 0
+    # 1 向听：换一张能听
+    for d in set(ids_list):
+        h2 = list(ids_list)
+        h2.remove(d)
+        for t in range(N_TILES):
+            if _hu_generic(as_counts(h2 + [t]), melds_done):
+                _SHANTEN_CACHE[key] = 1
+                return 1
+    _SHANTEN_CACHE[key] = 2
+    return 2
+
+
+def shanten_of_view(v: dict, seat: int) -> int:
+    """座位向听数（0=听, 1=差一, 2=远）；只用于自己的稠密塑形
+    形态按 hand_count + 3*melds 分：≡2（含摸牌）枚举弃牌；≡1 直接判听"""
     hand = list(v.get("hand") or [])
     drawn = v.get("drawnTile")
     if drawn:
         hand = hand + [drawn]
-    parts.append(_tile_vec(hand))
-    # 副露 4*34（自己视角无脱敏）
-    melds_vec = np.zeros(4 * 34, dtype=np.float32)
-    for i, m in enumerate(v.get("meldsAll") or []):
-        if i >= 4:
-            break
+    melds_done = sum(1 for m in (v.get("meldsAll") or []) if m.get("seat") == seat)
+    ids = tuple(sorted(TILE_TO_ID[t] for t in hand if t in TILE_TO_ID))
+    total = len(ids) + 3 * melds_done
+    if (total - 2) % 3 == 0:  # ≡2 形态（含摸牌）：枚举弃牌 -> ≡1 形态
+        best = 99
+        for d in set(ids):
+            h2 = list(ids)
+            h2.remove(d)
+            best = min(best, _shanten_13(tuple(sorted(h2)), melds_done))
+        return best
+    elif (total - 1) % 3 == 0:  # ≡1 形态（待摸）
+        return _shanten_13(ids, melds_done)
+    return 2
+
+
+# ---------- 观测构建（座位相对） ----------
+K_LAST_DISCARDS = 6
+OBS_DIM = (
+    21          # 手牌计数（不含 drawnTile）
+    + 21        # drawnTile 分离（身份保留）
+    + 63        # 副露 3 相对座位 × 21（bitmap）
+    + 63        # 弃牌河 3 相对座位 × 21 计数
+    + K_LAST_DISCARDS * (21 + 3)   # 最近 6 张弃牌：牌 one-hot + 相对座位
+    + 21        # 可见剩余牌计数（4 - 手 - 副 - 河）
+    + 21        # 自己听牌集合（view.ting）
+    + 1         # 自己向听数（/2 归一）
+    + 3         # 明牌标记（相对）
+    + 42        # 明牌对手 revealedTing 2 × 21
+    + 25        # pending：来源相对 one-hot 3 + kind 1 + 牌 21
+    + 3         # 庄家相对 one-hot
+    + 3         # 三家分数（相对顺序，/20）
+    + 1         # afterGang
+    + 1         # wallRemaining /84
+)
+
+
+def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
+    parts: List[np.ndarray] = []
+    rel = lambda s: _rel(s, learner_seat)
+
+    hand = list(v.get("hand") or [])
+    drawn = v.get("drawnTile")
+    parts.append(_tile21(hand))
+    parts.append(_tile21_binary([drawn] if drawn else []))
+
+    # 副露 3×21 bitmap（相对座位）
+    melds_vec = np.zeros(3 * N_TILES, dtype=np.float32)
+    for m in v.get("meldsAll") or []:
+        s = m.get("seat")
         tiles = m.get("tiles") or []
-        if tiles:
-            idx = TILE_TO_ID.get(tiles[0])
-            if idx is not None:
-                melds_vec[i * 34 + idx] = 1.0
+        if s is None or not tiles:
+            continue
+        idx = TILE_TO_ID.get(tiles[0])
+        if idx is not None:
+            melds_vec[rel(s) * N_TILES + idx] = 1.0
     parts.append(melds_vec)
-    # 弃牌河 3*34
-    disc_vec = np.zeros(3 * 34, dtype=np.float32)
-    for s, pile in enumerate(v.get("discards") or []):
-        for t in pile:
+
+    # 弃牌河 3×21 计数（view.discards = Tile[][]，下标即座位）
+    disc_vec = np.zeros(3 * N_TILES, dtype=np.float32)
+    seq = []
+    for seat, tiles in enumerate(v.get("discards") or []):
+        for t in tiles or []:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
-                disc_vec[s * 34 + idx] += 1
+                disc_vec[rel(seat) * N_TILES + idx] += 1.0
+            seq.append((seat, t))
     parts.append(disc_vec / 4.0)
-    # 明牌标记 3
-    liang = [0.0, 0.0, 0.0]
+
+    # 最近 K 张弃牌（时序）
+    last_k = seq[-K_LAST_DISCARDS:]
+    seq_vec = np.zeros(K_LAST_DISCARDS * (N_TILES + 3), dtype=np.float32)
+    for i, (s, t) in enumerate(last_k):
+        idx = TILE_TO_ID.get(t)
+        if idx is not None:
+            seq_vec[i * (N_TILES + 3) + idx] = 1.0
+        seq_vec[i * (N_TILES + 3) + N_TILES + rel(s)] = 1.0
+    parts.append(seq_vec)
+
+    # 可见剩余：4 - 全部可见出现次数（手+副+河）
+    visible = np.zeros(N_TILES, dtype=np.float32)
+    hand_all = hand + ([drawn] if drawn else [])
+    for t in hand_all:
+        idx = TILE_TO_ID.get(t)
+        if idx is not None:
+            visible[idx] += 1
+    for m in v.get("meldsAll") or []:
+        for t in m.get("tiles") or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                visible[idx] += 1
+    for seat, tiles in enumerate(v.get("discards") or []):
+        for t in tiles or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                visible[idx] += 1
+    remain = np.maximum(0.0, 4.0 - visible)
+    parts.append(remain / 4.0)
+
+    # 自己听牌集合 + 向听数
+    ting = v.get("ting") or []
+    parts.append(_tile21_binary(ting))
+    sh = shanten_of_view(v, learner_seat)
+    parts.append(np.array([sh / 2.0], dtype=np.float32))
+
+    # 明牌标记（相对）+ 明牌对手 revealedTing
+    liang_vec = np.zeros(3, dtype=np.float32)
+    reveal_vec = np.zeros(2 * N_TILES, dtype=np.float32)
+    opp_i = 0
     for p in v.get("players") or []:
         s = p.get("seat")
-        if s is not None and s < 3 and p.get("liang"):
-            liang[s] = 1.0
-    parts.append(np.array(liang, dtype=np.float32))
-    # 当前轮到谁 3
-    turn_vec = np.zeros(3, dtype=np.float32)
-    turn = v.get("turn")
-    if turn is not None and 0 <= turn < 3:
-        turn_vec[turn] = 1.0
-    parts.append(turn_vec)
-    # 最后弃牌 34
-    last_vec = np.zeros(34, dtype=np.float32)
-    ld = v.get("lastDiscard")
-    if ld:
-        idx = TILE_TO_ID.get(ld.get("tile"))
-        if idx is not None:
-            last_vec[idx] = 1.0
-    parts.append(last_vec)
-    # 剩余牌墙 1
-    parts.append(np.array([min(1.0, (v.get("wallRemaining") or 0) / 84.0)], dtype=np.float32))
-    # 可用响应 4（hu/gang/peng/pass）
-    resp = np.zeros(4, dtype=np.float32)
+        if s is None:
+            continue
+        if p.get("liang"):
+            liang_vec[rel(s)] = 1.0
+            if s != learner_seat and opp_i < 2:
+                rt = p.get("revealedTing") or []
+                reveal_vec[opp_i * N_TILES:(opp_i + 1) * N_TILES] = _tile21_binary(rt)
+                opp_i += 1
+    parts.append(liang_vec)
+    parts.append(reveal_vec)
+
+    # pending：来源相对 one-hot + kind + 牌
+    pd_vec = np.zeros(25, dtype=np.float32)
     pending = v.get("pending")
     if pending:
-        opts = pending.get("myOptions") or []
-        if "hu" in opts: resp[0] = 1.0
-        if "gang" in opts: resp[1] = 1.0
-        if "peng" in opts: resp[2] = 1.0
-        resp[3] = 1.0
-    parts.append(resp)
+        pd_vec[rel(pending.get("from", 0))] = 1.0
+        pd_vec[3] = 1.0 if pending.get("kind") == "bugang" else 0.0
+        idx = TILE_TO_ID.get(pending.get("tile", ""))
+        if idx is not None:
+            pd_vec[4 + idx] = 1.0
+    parts.append(pd_vec)
+
+    # 庄家相对 one-hot
+    dealer_vec = np.zeros(3, dtype=np.float32)
+    dealer = v.get("dealer")
+    if dealer is not None:
+        dealer_vec[rel(dealer)] = 1.0
+    parts.append(dealer_vec)
+
+    # 三家分数（相对顺序）/20
+    pts_vec = np.zeros(3, dtype=np.float32)
+    for p in v.get("players") or []:
+        s = p.get("seat")
+        if s is not None:
+            pts_vec[rel(s)] = (p.get("points") or 0) / 20.0
+    parts.append(pts_vec)
+
+    parts.append(np.array([1.0 if v.get("afterGang") else 0.0], dtype=np.float32))
+    parts.append(np.array([min(1.0, (v.get("wallRemaining") or 0) / 84.0)], dtype=np.float32))
+
     return np.concatenate(parts).astype(np.float32)
 
 
-def legal_mask(v: dict) -> np.ndarray:
-    """TS view -> 38 维合法动作掩码"""
+def mask_from_view(v: dict, legal_mask: Optional[List[int]] = None) -> np.ndarray:
+    """优先用 runner 下发的 legalMask；缺失时从 view 推导（兼容）"""
+    if legal_mask is not None and len(legal_mask) == ACTION_DIM:
+        return np.array(legal_mask, dtype=np.float32)
     mask = np.zeros(ACTION_DIM, dtype=np.float32)
-    so = v.get("selfOptions") or {}
     pending = v.get("pending")
-    if pending and pending.get("myOptions"):
+    if pending:
         opts = pending.get("myOptions") or []
-        if "hu" in opts: mask[34] = 1.0
-        if "gang" in opts: mask[35] = 1.0
-        if "peng" in opts: mask[36] = 1.0
-        mask[37] = 1.0  # 过
+        if "hu" in opts: mask[A_HU] = 1.0
+        if "gang" in opts: mask[A_ANGANG] = 1.0
+        if "peng" in opts: mask[A_BUGANG] = 1.0
+        mask[A_PASS] = 1.0
         return mask
-    # 出牌回合
-    hand = list(v.get("hand") or [])
-    drawn = v.get("drawnTile")
-    if drawn:
-        hand = hand + [drawn]
+    so = v.get("selfOptions") or {}
+    hand = list(v.get("hand") or []) + ([v["drawnTile"]] if v.get("drawnTile") else [])
     for t in set(hand):
         idx = TILE_TO_ID.get(t)
         if idx is not None:
             mask[idx] = 1.0
-    if so.get("canHu"): mask[34] = 1.0
+    if so.get("canHu"): mask[A_HU] = 1.0
     for t in so.get("angang") or []:
         idx = TILE_TO_ID.get(t)
-        if idx is not None: mask[35] = 1.0
+        if idx is not None: mask[A_ANGANG] = 1.0
     for t in so.get("bugang") or []:
         idx = TILE_TO_ID.get(t)
-        if idx is not None: mask[36] = 1.0
-    mask[37] = 1.0
+        if idx is not None: mask[A_BUGANG] = 1.0
     return mask
 
 
-def action_to_engine(a: int) -> dict:
-    """离散动作 -> TS EngineAction"""
-    if a < 34:
-        return {"type": "discard", "tile": ID_TO_TILE.get(a, "d1")}
-    return {34: {"type": "hu"}, 35: {"type": "angang", "tile": ""}, 36: {"type": "bugang", "tile": ""}, 37: {"type": "claim", "choice": None}}[a]
-
-
 class EnvClient:
-    """单环境客户端（一个 Node 进程跑一个牌局）"""
+    """单环境客户端：一个 Node env-runner 进程 = 一个牌局槽位"""
 
-    def __init__(self, runner_path: str = "scripts/env-runner.ts", cwd: str = ".", tsx_path: str = None):
+    def __init__(self, runner_path: str = "scripts/env-runner.ts", cwd: str = ".",
+                 tsx_path: str = None):
         tsx = tsx_path or TSX_PATH
         self.proc = subprocess.Popen(
             [tsx, runner_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, bufsize=1, cwd=cwd)
-        self.game_id = None
-        self._last_view = None
-        self._prev_shanten = None
+        self.game_id: Optional[int] = None
+        self._last_view: Optional[dict] = None
+        self._last_mask: Optional[np.ndarray] = None
+        self.round = 0
+        self.learner_seat = 0
 
     def _rpc(self, msg: dict) -> dict:
         self.proc.stdin.write(json.dumps(msg) + "\n")
@@ -157,66 +351,57 @@ class EnvClient:
             raise RuntimeError("env-runner died")
         return json.loads(line)
 
-    def reset(self, seed: int = None) -> Tuple[np.ndarray, dict]:
-        msg = {"cmd": "reset"}
+    def reset(self, seed: int = None, round: int = None, learner_seat: int = 0):
+        if round is not None:
+            self.round = round
+        if learner_seat != self.learner_seat:
+            self.learner_seat = learner_seat
+        msg = {"cmd": "reset", "round": self.round, "learnerSeat": self.learner_seat}
         if seed is not None:
             msg["seed"] = seed
         r = self._rpc(msg)
         self.game_id = r["gameId"]
         self._last_view = r["obs"]
+        self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
         self._prev_shanten = None
-        return view_to_obs(r["obs"]), {"raw": r["obs"]}
+        obs = view_to_obs(r["obs"], self.learner_seat)
+        info = {"raw": r["obs"]}
+        if r.get("done"):
+            info.update(r.get("info") or {})
+        return obs, info
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, dict]:
-        act = action_to_engine(action)
-        # 暗杠/补杠需要具体牌名：从上一次 view 的 selfOptions 取
-        if act["type"] == "angang":
-            ang = (self._last_view.get("selfOptions") or {}).get("angang") or ["d1"]
-            act["tile"] = ang[0]
-        elif act["type"] == "bugang":
-            bug = (self._last_view.get("selfOptions") or {}).get("bugang") or ["d1"]
-            act["tile"] = bug[0]
-        # 行动前向听数
-        prev_sh = self._prev_shanten
-        prev_pts = None
-        for p in (self._last_view.get("players") or []):
-            if p.get("seat") == 0:
-                prev_pts = p.get("points")
-                break
-        r = self._rpc({"cmd": "step", "gameId": self.game_id, "action": act})
+    def step(self, action: int):
+        r = self._rpc({"cmd": "step", "gameId": self.game_id, "action": int(action)})
         if not r.get("ok"):
             raise RuntimeError(r.get("error"))
         self._last_view = r["obs"]
-        obs = view_to_obs(r["obs"])
+        self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
+        obs = view_to_obs(r["obs"], self.learner_seat)
+        reward = r["reward"]
         info = r.get("info") or {}
         info["raw_view"] = r["obs"]
 
-        reward = r["reward"]
-        # ---- 稠密奖励：向听数改善 + 杠即时分 ----
+        # ---- 势函数向听塑形（γΦ(s')-Φ(s)，Φ=-shanten；终局 Φ=0）----
+        # 只叠加自己视角的进度信号，杠分/终局由 runner 单源计算
+        gamma = 0.995
         if not r["done"]:
-            cur_sh = shanten_of_view(r["obs"], 0)
-            if prev_sh is not None and cur_sh is not None:
-                if cur_sh < prev_sh:
-                    reward += 0.01 * (prev_sh - cur_sh)   # 向听下降
-                elif cur_sh > prev_sh:
-                    reward -= 0.008 * (cur_sh - prev_sh)  # 向听上升
+            cur_sh = shanten_of_view(r["obs"], self.learner_seat)
+            prev_sh = self._prev_shanten if self._prev_shanten is not None else cur_sh
+            reward += gamma * (-cur_sh) - (-prev_sh)
             self._prev_shanten = cur_sh
-            # 杠即时分（points 差）
-            cur_pts = None
-            for p in (r["obs"].get("players") or []):
-                if p.get("seat") == 0:
-                    cur_pts = p.get("points")
-                    break
-            if prev_pts is not None and cur_pts is not None and cur_pts != prev_pts:
-                reward += 0.05 * (cur_pts - prev_pts)
         else:
+            if self._prev_shanten is not None:
+                # 终局交还未消费的势残差：reward += 0 - γΦ(s) 的反向
+                reward += -(gamma * 0.0 - (-self._prev_shanten))
             self._prev_shanten = None
         return obs, reward, r["done"], False, info
 
     def legal_mask(self) -> np.ndarray:
-        if self._last_view is None:
-            return np.ones(ACTION_DIM, dtype=np.float32)
-        return legal_mask(self._last_view)
+        if self._last_mask is not None and self._last_mask.size:
+            return self._last_mask
+        if self._last_view is not None:
+            return mask_from_view(self._last_view)
+        return np.ones(ACTION_DIM, dtype=np.float32)
 
     def close(self):
         try:
@@ -226,39 +411,40 @@ class EnvClient:
 
 
 class ParallelEnvs:
-    """并行多环境：每环境一个 Node 进程（进程级并行，绕开 GIL）"""
+    """并行多环境；终局自动轮换庄家重置（gym auto-reset 语义）"""
 
-    def __init__(self, n: int, runner_path: str = "scripts/env-runner.ts", cwd: str = ".", base_seed: int = 0, tsx_path: str = None):
+    def __init__(self, n: int, runner_path: str = "scripts/env-runner.ts", cwd: str = ".",
+                 base_seed: int = 0, tsx_path: str = None):
         self.envs = [EnvClient(runner_path, cwd, tsx_path) for _ in range(n)]
         self.n = n
+        self.rounds = [0] * n
         self.obs_list = []
         for i, e in enumerate(self.envs):
-            o, _ = e.reset(base_seed + i)
+            o, _ = e.reset(base_seed + i * 7919, round=0)
             self.obs_list.append(o)
 
     def reset_all(self):
         self.obs_list = []
         for i, e in enumerate(self.envs):
-            o, _ = e.reset()
+            o, _ = e.reset(round=self.rounds[i])
             self.obs_list.append(o)
         return self.obs_list
 
     def step(self, actions: List[int]):
-        results = []
-        for e, a in zip(self.envs, actions):
-            results.append(e.step(a))
-        obs_list = [r[0] for r in results]
-        rewards = [r[1] for r in results]
-        dones = [r[2] for r in results]
-        infos = [r[4] for r in results]
-        # 终局环境自动重置（gym 风格 auto-reset）
-        new_obs = []
-        for i, (o, d) in enumerate(zip(obs_list, dones)):
+        results = [e.step(a) for e, a in zip(self.envs, actions)]
+        obs_list, rewards, dones, infos = [], [], [], []
+        for i, (o, r, d, _, info) in enumerate(results):
             if d:
-                o, _ = self.envs[i].reset()
-            new_obs.append(o)
-        self.obs_list = new_obs
-        return new_obs, rewards, dones, infos
+                # 轮换庄家（round+1），auto-reset
+                self.rounds[i] += 1
+                o, reset_info = self.envs[i].reset(round=self.rounds[i])
+                info["final_obs_reward"] = r
+            obs_list.append(o)
+            rewards.append(r)
+            dones.append(d)
+            infos.append(info)
+        self.obs_list = obs_list
+        return obs_list, rewards, dones, infos
 
     def masks(self) -> np.ndarray:
         return np.stack([e.legal_mask() for e in self.envs])
@@ -266,107 +452,3 @@ class ParallelEnvs:
     def close(self):
         for e in self.envs:
             e.close()
-
-
-# ---------- 向听数计算（稠密奖励用，带缓存）----------
-import itertools
-_SHANTEN_CACHE = {}
-
-
-def _hu_generic(tiles: List[int], melds_done: int) -> bool:
-    """通用胡型（不要求将=五）：4面子+任意对，用于向听计算"""
-    cnt = [0] * 21
-    for t in tiles:
-        cnt[t] += 1
-    need = 4 - melds_done
-
-    def decompose(c, m):
-        total = sum(c)
-        if total == 0:
-            return m == 0
-        if m <= 0:
-            return False
-        # 刻
-        for t in range(21):
-            if c[t] >= 3:
-                c[t] -= 3
-                if decompose(c, m - 1):
-                    c[t] += 3
-                    return True
-                c[t] += 3
-        # 顺（筒条）
-        for t in range(18):
-            if t % 9 <= 6 and c[t] > 0 and c[t+1] > 0 and c[t+2] > 0:
-                c[t] -= 1; c[t+1] -= 1; c[t+2] -= 1
-                if decompose(c, m - 1):
-                    c[t] += 1; c[t+1] += 1; c[t+2] += 1
-                    return True
-                c[t] += 1; c[t+1] += 1; c[t+2] += 1
-        return False
-
-    # 任意对作将
-    for p in range(21):
-        if cnt[p] >= 2:
-            cnt[p] -= 2
-            if decompose(cnt, need):
-                cnt[p] += 2
-                return True
-            cnt[p] += 2
-    # 七对
-    if melds_done == 0 and len(tiles) == 14 and all(v in (0, 2, 4) for v in cnt):
-        return True
-    return False
-
-
-def _shanten_impl(hand: List[str], melds_done: int) -> int:
-    """向听数：0=听牌，1=差一，2=更远（14张含摸牌时先弃一张再算）"""
-    ids = [TILE_TO_ID[t] for t in hand if t in TILE_TO_ID]
-    total = len(ids) + 3 * melds_done
-    # 13张形态: 4面+将=14；14张：弃一张成 13
-    if (len(ids) + 3 * melds_done - 2) % 3 == 0:
-        # 14 张：枚举弃牌
-        best = 99
-        for d in set(ids):
-            h2 = list(ids)
-            h2.remove(d)
-            best = min(best, _shanten_13(h2, melds_done))
-        return best
-    else:
-        return _shanten_13(ids, melds_done)
-
-
-def _shanten_13(ids: List[int], melds_done: int) -> int:
-    """13 张（3n+1）：0=听牌，1=换一张可听，2=更远"""
-    key = (tuple(sorted(ids)), melds_done)
-    if key in _SHANTEN_CACHE:
-        return _SHANTEN_CACHE[key]
-    # 听牌判定：摸任一张能胡（通用胡，不限五将）
-    for t in range(21):
-        if _hu_generic(ids + [t], melds_done):
-            _SHANTEN_CACHE[key] = 0
-            return 0
-    # 1 向听：换一张能听
-    for d in set(ids):
-        h2 = list(ids)
-        h2.remove(d)
-        for t in range(21):
-            if _hu_generic(h2 + [t], melds_done):
-                _SHANTEN_CACHE[key] = 1
-                return 1
-    _SHANTEN_CACHE[key] = 2
-    return 2
-
-
-def shanten_of_view(v: dict, seat: int = 0) -> int:
-    players = v.get("players") or []
-    hand_count = None
-    for p in players:
-        if p.get("seat") == seat:
-            hand_count = p.get("handCount")
-            break
-    melds_done = sum(1 for m in (v.get("meldsAll") or []) if m.get("seat") == seat)
-    hand = list(v.get("hand") or [])
-    drawn = v.get("drawnTile")
-    if drawn:
-        hand = hand + [drawn]
-    return _shanten_impl(hand, melds_done)
