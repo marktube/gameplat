@@ -19,6 +19,10 @@
  *   合法性由 legalMask 给出；claim 窗口内 21/22/23 自动转为 claim/choice
  */
 import { kawuxingFactory } from "../src/engine/kawuxing/engine.ts";
+import { buildFlatObs, OBS_DIM } from "./env-runner-obs.ts";
+
+// side-channel：buildFlatObs 计算向听后写入（避免二次计算）
+let lastShanten = 0;
 // @ts-ignore node 内置模块类型未安装（运行时由 tsx/node 提供）
 import readline from "node:readline";
 
@@ -74,7 +78,8 @@ function restoreRng() {
 
 // ---------- 简单 AI（与 RoomDO autoNextAction 卡五星分支同款） ----------
 function botAction(engine: any, seat: number): any | null {
-  const v: any = engine.view(seat);
+  const v: any = (engine as any).__kw_getView
+    ? (engine as any).__kw_getView(seat) : engine.view(seat);
   if (v.phase !== "playing") return null;
   if (v.pending && Array.isArray(v.pending.myOptions) && v.pending.myOptions.length > 0) {
     return { type: "claim", choice: v.pending.myOptions.includes("hu") ? "hu" : null };
@@ -96,7 +101,8 @@ function botAction(engine: any, seat: number): any | null {
 // ---------- 合法动作掩码（引擎状态 -> 46 维） ----------
 function legalMaskOf(engine: any, seat: number): number[] {
   const mask = new Array(ACTION_DIM).fill(0);
-  const v: any = engine.view(seat);
+  const v: any = (engine as any).__kw_getView
+    ? (engine as any).__kw_getView(seat) : engine.view(seat);
   if (v.pending && Array.isArray(v.pending.myOptions)) {
     const opts: string[] = v.pending.myOptions;
     if (opts.includes("hu")) mask[A_HU] = 1;
@@ -139,7 +145,8 @@ function legalMaskOf(engine: any, seat: number): number[] {
 
 // ---------- 离散动作 -> EngineAction（按当前状态正确转换，修 P0-1） ----------
 function toEngineAction(engine: any, seat: number, a: number): { act: any; error?: string } {
-  const v: any = engine.view(seat);
+  const v: any = (engine as any).__kw_getView
+    ? (engine as any).__kw_getView(seat) : engine.view(seat);
   // 响应窗口：21/22/23 -> claim/choice
   if (v.pending) {
     const opts: string[] = v.pending.myOptions ?? [];
@@ -175,6 +182,19 @@ function toEngineAction(engine: any, seat: number, a: number): { act: any; error
 class GameInstance {
   engine: any;
   over: boolean = false;
+  actionSeq = 0;
+  viewCache = new Map<number, { seq: number; v: any }>();
+
+  /** view 缓存：同一次行动计数内复用（engine.view 每次重算 ting/canLiang，昂贵） */
+  getView(seat: number): any {
+    const hit = this.viewCache.get(seat);
+    if (hit && hit.seq === this.actionSeq) return hit.v;
+    const v = this.engine.view(seat);
+    this.viewCache.set(seat, { seq: this.actionSeq, v });
+    return v;
+  }
+
+  bump() { this.actionSeq++; this.viewCache.clear(); }
   learnerSeat: number;
   round: number;
 
@@ -197,7 +217,7 @@ class GameInstance {
 
   isDecisionPoint(): boolean {
     if (this.over || this.engine.finished()) return false;
-    const v: any = this.engine.view(this.learnerSeat);
+    const v: any = this.getView(this.learnerSeat);
     // TS 引擎只有 playing/over 两个 phase；响应窗口 = pending 非空
     if (v.phase === "playing" && v.turn === this.learnerSeat) return true;
     if (v.pending && Array.isArray(v.pending.myOptions) && v.pending.myOptions.length > 0) return true;
@@ -214,6 +234,7 @@ class GameInstance {
         if (seat === this.learnerSeat) continue;
         const act = botAction(this.engine, seat);
         if (act) {
+          this.bump();
           this.engine.action(seat, act);
           acted = true;
           if (this.engine.finished()) { this.over = true; break; }
@@ -221,6 +242,7 @@ class GameInstance {
       }
       if (this.over) break;
       if (acted) continue;
+      this.bump(); // onTimeout 可能推进状态
       if (this.engine.onTimeout()) continue;
       break; // 座位0决策点
     }
@@ -254,7 +276,9 @@ function handle(msg: any): any {
       g.autoPlay();
       return {
         ok: true, gameId: id,
-        obs: g.engine.view(learnerSeat),
+        obsDim: OBS_DIM,
+        flatObs: Array.from(buildFlatObs(g.getView(learnerSeat), learnerSeat)),
+        shanten: Math.round((g.getView(learnerSeat) as any)._sh ?? 0) || undefined,
         legalMask: legalMaskOf(g.engine, learnerSeat),
         reward: 0, done: g.over, info: g.over ? summary(g) : {},
       };
@@ -264,20 +288,23 @@ function handle(msg: any): any {
       if (!g) return { ok: false, error: "unknown gameId" };
       if (g.over) return { ok: false, error: "game over, reset first" };
       const learner = g.learnerSeat;
-      const v0: any = g.engine.view(learner);
+      const v0: any = g.getView(learner);
       const beforePoints = (v0.players ?? []).map((p: any) => p.points);
 
       const { act, error } = toEngineAction(g.engine, learner, msg.action | 0);
+      g.bump();
       const r = g.engine.action(learner, act);
       if (!r.ok) {
+        g.bump();
         return {
-          ok: true, obs: g.engine.view(learner), legalMask: legalMaskOf(g.engine, learner),
+          ok: true, flatObs: Array.from(buildFlatObs(g.getView(learner), learner)),
+          legalMask: legalMaskOf(g.engine, learner),
           reward: -0.05, done: false, info: { illegal: true, error: r.error ?? error },
         };
       }
       g.autoPlay();
 
-      const v: any = g.engine.view(learner);
+      const v: any = g.getView(learner);
       const afterPoints = (v.players ?? []).map((p: any) => p.points);
       let done: boolean = g.over;
       let reward = 0.0;
@@ -300,8 +327,10 @@ function handle(msg: any): any {
           info.game_result = "abnormal";
         }
       }
+      const flat = Array.from(buildFlatObs(v, learner));
       return {
-        ok: true, obs: v, legalMask: legalMaskOf(g.engine, learner),
+        ok: true, flatObs: flat, shanten: (globalThis as any).__kw_last_shanten ?? 0,
+        legalMask: legalMaskOf(g.engine, learner),
         reward, done, info,
       };
     }
@@ -311,7 +340,7 @@ function handle(msg: any): any {
 }
 
 function summary(g: GameInstance) {
-  const v: any = g.engine.view(g.learnerSeat);
+  const v: any = g.getView(g.learnerSeat);
   const pts = (v.players ?? []).map((p: any) => p.points);
   const my = pts[g.learnerSeat] ?? 0;
   return {

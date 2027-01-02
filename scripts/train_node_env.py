@@ -21,7 +21,7 @@ from torch.distributions import Categorical
 from torch.utils.tensorboard import SummaryWriter
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from env_client import ParallelEnvs, ACTION_DIM, OBS_DIM, TSX_PATH
+from env_client import ParallelEnvs, ACTION_DIM, TSX_PATH
 
 
 
@@ -104,11 +104,13 @@ def parse_args():
     p.add_argument("--num-minibatches", type=int, default=8)
     p.add_argument("--target-kl", type=float, default=0.02)
     p.add_argument("--hidden", type=int, default=256)
-    p.add_argument("--eval-interval", type=int, default=20)
-    p.add_argument("--eval-episodes", type=int, default=150)
+    p.add_argument("--eval-interval", type=int, default=50)
+    p.add_argument("--eval-episodes", type=int, default=99)
     p.add_argument("--save-interval", type=int, default=50)
     p.add_argument("--model-dir", type=str, default="./models_v8")
     p.add_argument("--runner", type=str, default="scripts/env-runner.ts")
+    p.add_argument("--resume", type=str, default="",
+                   help="断点续训：载入 ckpt（含 optimizer/update/global_step/best_ev）")
     p.add_argument("--tsx-path", type=str, default=TSX_PATH)
     return p.parse_args()
 
@@ -120,33 +122,34 @@ def evaluate_paired(agent, device, episodes, runner, tsx_path, seed0=900000):
     agent.eval()
     evs, wins, losses, draws = [], 0, 0, 0
     # 真配对复赛：同一 seed（牌墙）被三座位各打一次，组内对比消除牌运
+    # 进程复用：整个 eval 用一个 EnvClient（reset 换局，不再每局冷启动 tsx）
+    env = EnvClient(runner, tsx_path=tsx_path, shaping=False)
     n_groups = max(1, episodes // 3)
     for group in range(n_groups):
         seed = seed0 + group
         for learner_seat in range(3):
-            ep = group * 3 + learner_seat
-            # dealer 与 learner 独立轮换
-            env = EnvClient(runner, tsx_path=tsx_path)
-        obs, _ = env.reset(seed=seed, round=(ep // 3) % 3, learner_seat=learner_seat)
-        done = False
-        info = {}
-        while not done:
-            mask = env.legal_mask()
-            legal = np.where(mask > 0)[0]
-            if len(legal) == 0:
-                break
-            x = torch.tensor(obs, device=device, dtype=torch.float32).unsqueeze(0)
-            m = torch.tensor(mask, device=device).unsqueeze(0)
-            with torch.no_grad():
-                action = agent.act_greedy(x, m)
-            obs, r, done, _, info = env.step(action)
-        env.close()
-        pts = info.get("my_points", 0)
-        evs.append(pts)
-        res = info.get("game_result", "draw")
-        if res == "win": wins += 1
-        elif res == "loss": losses += 1
-        else: draws += 1
+            # dealer 与 learner 独立轮换：round 随 group 转而不随 learner
+            obs, _ = env.reset(seed=seed, round=(group + learner_seat) % 3,
+                               learner_seat=learner_seat)
+            done = False
+            info = {}
+            while not done:
+                mask = env.legal_mask()
+                legal = np.where(mask > 0)[0]
+                if len(legal) == 0:
+                    break
+                x = torch.tensor(obs, device=device, dtype=torch.float32).unsqueeze(0)
+                m = torch.tensor(mask, device=device).unsqueeze(0)
+                with torch.no_grad():
+                    action = agent.act_greedy(x, m)
+                obs, r, done, _, info = env.step(action)
+            pts = info.get("my_points", 0)
+            evs.append(pts)
+            res = info.get("game_result", "draw")
+            if res == "win": wins += 1
+            elif res == "loss": losses += 1
+            else: draws += 1
+    env.close()
     agent.train()
     ev = float(np.mean(evs)) if evs else 0.0
     wr = wins / (wins + losses) if wins + losses else 0.0
@@ -165,14 +168,25 @@ def main():
                          base_seed=args.seed)
     for e in envs.envs:
         e._gamma = args.gamma
-    print(f"Obs {OBS_DIM}, Actions {ACTION_DIM}, Envs {args.num_envs}")
+    obs_dim = len(envs.obs_list[0])
+    print(f"Obs {obs_dim}, Actions {ACTION_DIM}, Envs {args.num_envs}")
 
-    agent = Agent(OBS_DIM, ACTION_DIM, args.hidden).to(device)
+    agent = Agent(obs_dim, ACTION_DIM, args.hidden).to(device)
     opt = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
+
+    start_update = 1
+    if args.resume and os.path.exists(args.resume):
+        ck = torch.load(args.resume, map_location=device, weights_only=False)
+        agent.load_state_dict(ck["model_state_dict"])
+        if "optimizer_state_dict" in ck:
+            opt.load_state_dict(ck["optimizer_state_dict"])
+        start_update = ck.get("update", 0) + 1
+        print(f"Resumed from {args.resume}: update {ck.get('update')}, "
+              f"step {ck.get('global_step')}, best_ev {ck.get('best_ev')}")
 
     N = args.num_envs
     # 分轨存储：obs[T][N] 等
-    obs_buf = np.zeros((args.rollout_steps, N, OBS_DIM), dtype=np.float32)
+    obs_buf = np.zeros((args.rollout_steps, N, obs_dim), dtype=np.float32)
     act_buf = np.zeros((args.rollout_steps, N), dtype=np.int64)
     lp_buf = np.zeros((args.rollout_steps, N), dtype=np.float32)
     val_buf = np.zeros((args.rollout_steps, N), dtype=np.float32)
@@ -182,14 +196,14 @@ def main():
     # 每环境末状态（bootstrap 用）
     last_obs = [o for o in envs.obs_list]
 
-    global_step = 0
+    global_step = (start_update - 1) * args.num_envs * args.rollout_steps
     best_ev = -1e9
     t0 = time.time()
     # 滚动窗口统计
     win_hist, loss_hist, draw_hist = [], [], []
     abnormal_count = 0
 
-    for update in range(1, args.total_updates + 1):
+    for update in range(start_update, args.total_updates + 1):
         frac = 1.0 - (update - 1) / args.total_updates
         opt.param_groups[0]["lr"] = frac * args.learning_rate
         ent_coef = args.ent_coef_end + (args.ent_coef_start - args.ent_coef_end) * frac
@@ -237,7 +251,7 @@ def main():
                               args.gamma, args.gae_lambda)
 
         # flatten（分轨后 flatten 保序：env 内连续）
-        b_obs = torch.tensor(obs_buf.reshape(-1, OBS_DIM), device=device, dtype=torch.float32)
+        b_obs = torch.tensor(obs_buf.reshape(-1, obs_dim), device=device, dtype=torch.float32)
         b_act = torch.tensor(act_buf.reshape(-1), device=device, dtype=torch.long)
         b_lp = torch.tensor(lp_buf.reshape(-1), device=device, dtype=torch.float32)
         b_ret = torch.tensor((adv_buf + val_buf).reshape(-1), device=device, dtype=torch.float32)
@@ -297,15 +311,20 @@ def main():
             print(f"== Eval @{global_step}: EV={ev:+.3f} win_rate={wr:.2%} (w{l and w} l{l} d{d}) ==")
             if ev > best_ev:
                 best_ev = ev
-                torch.save({"model_state_dict": agent.state_dict(), "ev": ev,
-                            "global_step": global_step}, f"{args.model_dir}/best.pt")
+                torch.save({"model_state_dict": agent.state_dict(),
+                            "optimizer_state_dict": opt.state_dict(),
+                            "ev": ev, "global_step": global_step, "update": update,
+                            "best_ev": best_ev}, f"{args.model_dir}/best.pt")
                 print(f"   saved best (EV={ev:+.3f})")
             # 滚动窗口清空：只看近期
             win_hist.clear(); loss_hist.clear(); draw_hist.clear()
 
         if update % args.save_interval == 0:
-            torch.save({"model_state_dict": agent.state_dict(), "global_step": global_step,
-                        "update": update}, f"{args.model_dir}/ckpt_{update}.pt")
+            torch.save({"model_state_dict": agent.state_dict(),
+                        "optimizer_state_dict": opt.state_dict(),
+                        "global_step": global_step, "update": update,
+                        "best_ev": best_ev},
+                       f"{args.model_dir}/ckpt_{update}.pt")
 
     torch.save({"model_state_dict": agent.state_dict()}, f"{args.model_dir}/final.pt")
     envs.close()

@@ -113,7 +113,14 @@ def _hu_generic(cnt: List[int], melds_done: int) -> bool:
 
 def _shanten_13(ids: Tuple[int, ...], melds_done: int, visible: List[int] = None) -> int:
     """输入为 ≡1 形态（len(ids) + 3*melds ≡ 1 mod 3，如 13 张无副露）"""
-    vis_key = tuple(visible) if visible is not None else ()
+    if visible is not None:
+        vis_mask_bits = 0
+        for t in range(N_TILES):
+            if visible[t] >= 4:
+                vis_mask_bits |= (1 << t)
+        vis_key = vis_mask_bits  # 绝张位掩码：与完整计数对探针数学等价，缓存命中率更高
+    else:
+        vis_key = -1
     key = (ids, melds_done, vis_key)
     hit = _SHANTEN_CACHE.get(key)
     if hit is not None:
@@ -185,6 +192,7 @@ def _visible_counts(v: dict) -> List[int]:
 
 
 def shanten_of_view(v: dict, seat: int) -> int:
+    """[DEPRECATED v8.2] 向听已下沉 Node；保留供跨语言一致性测试"""
     """座位向听数（0=听, 1=差一, 2=远）；只用于自己的稠密塑形
     形态按 hand_count + 3*melds 分：≡2（含摸牌）枚举弃牌；≡1 直接判听
     探针修复：只考虑可见数 <4 的摸牌（不会用第 5 张同牌）"""
@@ -229,7 +237,8 @@ OBS_DIM = (
 )
 
 
-def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
+def view_to_obs(v: dict, learner_seat: int, shanten: Optional[int] = None) -> np.ndarray:
+    """[DEPRECATED v8.2] obs 构建已下沉 Node（flatObs）；保留供跨语言一致性测试"""
     parts: List[np.ndarray] = []
     rel = lambda s: _rel(s, learner_seat)
 
@@ -311,8 +320,9 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
     # 自己听牌集合 + 向听数
     ting = v.get("ting") or []
     parts.append(_tile21_binary(ting))
-    sh = shanten_of_view(v, learner_seat)
-    parts.append(np.array([sh / 2.0], dtype=np.float32))
+    if shanten is None:
+        shanten = shanten_of_view(v, learner_seat)
+    parts.append(np.array([shanten / 2.0], dtype=np.float32))
 
     # 明牌标记（相对）+ 明牌对手 revealedHand/revealedTing（相对槽位固定：
     # rel1 -> 槽 0，rel2 -> 槽 1）
@@ -416,6 +426,9 @@ class EnvClient:
     def _rpc(self, msg: dict) -> dict:
         self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
+        return self._readline_json()
+
+    def _readline_json(self) -> dict:
         line = self.proc.stdout.readline()
         if not line:
             raise RuntimeError("env-runner died")
@@ -435,32 +448,35 @@ class EnvClient:
                "seed": int(seed)}
         r = self._rpc(msg)
         self.game_id = r["gameId"]
-        self._last_view = r["obs"]
         self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
-        # 初态势初始化：首步即有 Φ(s0)，无塑形丢失
-        self._prev_shanten = shanten_of_view(r["obs"], self.learner_seat)
-        obs = view_to_obs(r["obs"], self.learner_seat)
-        info = {"raw": r["obs"]}
+        # 初态势初始化：runner 侧算好回传（无塑形丢失）
+        self._prev_shanten = r.get("shanten", 0)
+        obs = np.array(r["flatObs"], dtype=np.float32)
+        self._last_view = r.get("obs")  # 仅 reset 带 view（诊断用）
+        info = {}
         if r.get("done"):
             info.update(r.get("info") or {})
         return obs, info
 
-    def step(self, action: int):
-        r = self._rpc({"cmd": "step", "gameId": self.game_id, "action": int(action)})
+    def send_step(self, action: int):
+        """只发不读（批量并行基础）：调用方随后必须 read_step_response"""
+        self.proc.stdin.write(json.dumps(
+            {"cmd": "step", "gameId": self.game_id, "action": int(action)}) + "\n")
+
+    def read_step_response(self):
+        r = self._readline_json()
         if not r.get("ok"):
             raise RuntimeError(r.get("error"))
-        self._last_view = r["obs"]
         self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
-        obs = view_to_obs(r["obs"], self.learner_seat)
+        # 向听由 Node 侧单次计算回传（Python 零解析，吞吐关键）
+        obs = np.array(r["flatObs"], dtype=np.float32)
         reward = r["reward"]
         info = r.get("info") or {}
-        info["raw_view"] = r["obs"]
 
         # ---- 势函数向听塑形（γΦ(s')-Φ(s)，Φ = -0.02 * shanten；终局 Φ=0）----
-        # 缩放 0.02：满向听差 2 级 ≈ 0.04，与终局分 0.1 同量级；符号：终局 +Φ(s_last)
         gamma = self._gamma
         if not r["done"]:
-            cur_sh = shanten_of_view(r["obs"], self.learner_seat)
+            cur_sh = r.get("shanten", 0)
             prev_sh = self._prev_shanten if self._prev_shanten is not None else cur_sh
             if self.shaping:
                 phi_prev = -0.02 * prev_sh
@@ -469,10 +485,14 @@ class EnvClient:
             self._prev_shanten = cur_sh
         else:
             if self.shaping and self._prev_shanten is not None:
-                # 终局 Φ=0：本转移补 γ*0 - Φ(s_last) = +0.02*shanten
+                # 终局 Φ=0：本转移补 +0.02*shanten
                 reward += -(-0.02 * self._prev_shanten)
             self._prev_shanten = None
         return obs, reward, r["done"], False, info
+
+    def step(self, action: int):
+        self.send_step(action)
+        return self.read_step_response()
 
     def legal_mask(self) -> np.ndarray:
         if self._last_mask is not None and self._last_mask.size:
@@ -502,24 +522,46 @@ class ParallelEnvs:
         self.rounds = [0] * n
         for i, e in enumerate(self.envs):
             e._seed_seq = base_seed + i * 7919  # 环境偏移（质数，与局数增量 104729 互质）
-        self.obs_list = []
-        for i, e in enumerate(self.envs):
-            o, _ = e.reset(base_seed + i * 7919, round=0)
-            self.obs_list.append(o)
+        self.obs_list = self._batched_reset([(base_seed + i * 7919, 0) for i in range(n)])
+
+    def _batched_reset(self, specs: List[Tuple[Optional[int], int]]):
+        """批量 reset：先发后读（与 step 同样的同步屏障）"""
+        for e, (seed, rnd) in zip(self.envs, specs):
+            msg = {"cmd": "reset", "round": rnd, "learnerSeat": 0}
+            if seed is not None:
+                msg["seed"] = int(seed)
+            e.proc.stdin.write(json.dumps(msg) + "\n")
+        self.envs[0].proc.stdin.flush()
+        # flush 全部
+        for e in self.envs:
+            e.proc.stdin.flush()
+        obs_list = []
+        for e in self.envs:
+            r = e._readline_json()
+            e.game_id = r["gameId"]
+            e._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
+            e._prev_shanten = r.get("shanten", 0)
+            obs_list.append(np.array(r["flatObs"], dtype=np.float32))
+        return obs_list
 
     def reset_all(self):
-        self.obs_list = []
-        for i, e in enumerate(self.envs):
-            o, _ = e.reset(round=self.rounds[i])  # reset 内部自增种子
-            self.obs_list.append(o)
+        # 继续用各自的自增种子序列（_seed_seq + games_played）
+        specs = [(None, self.rounds[i]) for i in range(self.n)]
+        self.obs_list = self._batched_reset(specs)
         return self.obs_list
 
     def step(self, actions: List[int]):
-        results = [e.step(a) for e, a in zip(self.envs, actions)]
+        """批量 step：先向所有 Node 进程发请求（写阶段），再统一读响应。
+        Node 侧计算在 32 个进程间重叠，消除串行等待（吞吐优化核心）。"""
+        # 写阶段：全部发出（不读）
+        for e, a in zip(self.envs, actions):
+            e.send_step(int(a))
+        # 读阶段：按槽位顺序回填
         obs_list, rewards, dones, infos = [], [], [], []
-        for i, (o, r, d, _, info) in enumerate(results):
+        for i, e in enumerate(self.envs):
+            o, r, d, _, info = e.read_step_response()
             if d:
-                # 轮换庄家（round+1），auto-reset
+                # 轮换庄家（round+1），auto-reset（带自增种子）
                 self.rounds[i] += 1
                 o, reset_info = self.envs[i].reset(round=self.rounds[i])
                 info["final_obs_reward"] = r
@@ -531,7 +573,12 @@ class ParallelEnvs:
         return obs_list, rewards, dones, infos
 
     def masks(self) -> np.ndarray:
-        return np.stack([e.legal_mask() for e in self.envs])
+        out = np.stack([e.legal_mask() for e in self.envs])
+        # 防御：全零 mask 回退全 1（瞬态；引擎拒收 -0.05 惩罚兜底）
+        for i in range(out.shape[0]):
+            if out[i].sum() == 0:
+                out[i, :] = 1.0
+        return out
 
     def close(self):
         for e in self.envs:

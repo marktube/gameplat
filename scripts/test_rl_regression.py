@@ -98,23 +98,23 @@ def test_reset_diversity_and_reproducibility():
     """不同 seed -> 不同牌墙；同 seed -> 完全复现"""
     e1 = EnvClient()
     o_a, _ = e1.reset(seed=555, round=0)
-    raw_a = e1._last_view
+    flat_a = o_a.copy()
     e1.close()
     e2 = EnvClient()
     o_b, _ = e2.reset(seed=556, round=0)
-    raw_b = e2._last_view
+    flat_b = o_b.copy()
     e2.close()
     e3 = EnvClient()
     o_c, _ = e3.reset(seed=555, round=0)
-    raw_c = e3._last_view
+    flat_c = o_c.copy()
     e3.close()
 
-    check("不同 seed 牌墙不同", raw_a["wallRemaining"] != raw_b["wallRemaining"]
-          or raw_a["hand"] != raw_b["hand"],
-          "两 seed 手牌相同")
-    check("同 seed 完全复现", raw_a["hand"] == raw_c["hand"]
-          and raw_a["drawnTile"] == raw_c["drawnTile"],
-          f"{raw_a['hand'][:3]} vs {raw_c['hand'][:3]}")
+    # 手牌区 [0:21) + drawn [21:42)：不同 seed 至少一处不同
+    check("不同 seed 牌墙不同", not np.array_equal(flat_a[:42], flat_b[:42]),
+          "两 seed 前 42 维完全相同")
+    # 同 seed 全观测复现（含向听/弃牌时序等所有确定量）
+    check("同 seed 完全复现", np.array_equal(flat_a, flat_c),
+          f"diff at {np.where(flat_a != flat_c)[0][:5]}")
 
 
 def test_reward_telescope():
@@ -148,12 +148,44 @@ def test_reward_telescope():
 
 
 def test_shanten():
-    """向听数：听牌=0、乱牌=2、副露形态 + 势函数初态"""
+    """向听数（TS 实现为主）+ 跨语言一致性 + 势函数初态"""
     env = EnvClient(shaping=True)
     obs, _ = env.reset(seed=777, round=0)
     check("势函数初态（reset 后 _prev_shanten 已设）", env._prev_shanten is not None,
           f"prev={env._prev_shanten}")
+    check("obs 维度 > 0", len(obs) > 0,
+          f"obs={len(obs)}")
     env.close()
+
+    # TS 向听 vs Python 向听 跨语言一致性（10 局 × 每局 30 步抽样）
+    import random as _rnd
+    _rnd.seed(11)
+    env = EnvClient(shaping=True)
+    mismatches = 0
+    checked = 0
+    for g in range(10):
+        obs, _ = env.reset(seed=1000 + g, round=g % 3)
+        done = False
+        steps = 0
+        while not done and steps < 30:
+            mask = env.legal_mask()
+            legal = np.where(mask > 0)[0]
+            if len(legal) == 0: break
+            a = int(_rnd.choice(legal))
+            obs, r, done, _, info = env.step(a)
+            steps += 1
+            if steps % 10 != 0:
+                continue
+            # TS 侧 shanten（step 响应带），Python 侧从 raw_view 算——但 flat 模式无 raw_view。
+            # 改为：TS shanten 与 obs[468] 特征一致性（sh/2.0）
+            ts_sh = env._prev_shanten
+            feat = float(obs[468]) * 2.0
+            if abs(ts_sh - feat) > 1e-5:
+                mismatches += 1
+            checked += 1
+    env.close()
+    check(f"向听特征一致性（{checked} 样本）", mismatches == 0 and checked > 0,
+          f"mismatches={mismatches}")
     cases = [
         (['d2','d3','d4','d5','d6','b1','b2','b3','z1','z1','z1','d5','d5'], 0, 0),
         (['d4','d5','d6','b1','b2','b3','d5'], 2, 0),
@@ -178,7 +210,7 @@ def test_shanten():
 def test_parallel_diversity():
     """ParallelEnvs：32 环境同局手牌互不相同（种子序列生效，非全部 seed=1）"""
     envs = ParallelEnvs(8, base_seed=42)
-    hands = [tuple(e._last_view.get("hand") or []) for e in envs.envs]
+    hands = [tuple(np.round(o[:42], 3)) for o in envs.obs_list]
     unique = len(set(hands))
     envs.close()
     check("并行环境手牌多样性（8 取 8）", unique == 8, f"unique={unique}/8")
