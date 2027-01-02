@@ -102,8 +102,9 @@ def evaluate_paired(agent, device, episodes, runner, tsx_path, seed0=900000):
     for ep in range(episodes):
         seed = seed0 + ep
         learner_seat = ep % 3
+        # dealer 与 learner 独立轮换：round 取 ep 整除序，避免 dealer===learner 恒成立
         env = EnvClient(runner, tsx_path=tsx_path)
-        obs, _ = env.reset(seed=seed, round=learner_seat, learner_seat=learner_seat)
+        obs, _ = env.reset(seed=seed, round=(ep // 3) % 3, learner_seat=learner_seat)
         done = False
         info = {}
         while not done:
@@ -137,7 +138,10 @@ def main():
     os.makedirs(args.model_dir, exist_ok=True)
     writer = SummaryWriter(f"runs/{args.exp_name}_{int(time.time())}")
 
-    envs = ParallelEnvs(args.num_envs, args.runner, tsx_path=args.tsx_path)
+    envs = ParallelEnvs(args.num_envs, args.runner, tsx_path=args.tsx_path,
+                         base_seed=args.seed)
+    for e in envs.envs:
+        e._gamma = args.gamma
     print(f"Obs {OBS_DIM}, Actions {ACTION_DIM}, Envs {args.num_envs}")
 
     agent = Agent(OBS_DIM, ACTION_DIM, args.hidden).to(device)
@@ -210,15 +214,12 @@ def main():
         for i in range(N):
             lastgae = 0.0
             for t in reversed(range(args.rollout_steps)):
+                # done_buf[t]=1 表示转移 t 终局：s_{t+1} 是新一局首帧，禁 bootstrap
+                nextnt = 1.0 - done_buf[t, i]
                 if t == args.rollout_steps - 1:
-                    nextnt = 1.0 - done_buf[t, i]
-                    nextval = boot_val[i] * (1 - done_buf[t, i]) if False else 0.0
-                    # 末步：done=1 -> 无未来；done=0（截断）-> bootstrap 真实 V
-                    nextval = 0.0 if done_buf[t, i] else boot_val[i]
+                    nextval = boot_val[i]  # last_obs 即当前真实状态（done 时被 nextnt 屏蔽）
                 else:
-                    nextnt = 1.0 - done_buf[t + 1, i]
-                    nextval = val_buf[t + 1, i] if not done_buf[t + 1, i] else 0.0
-                    # t+1 是同环境下一状态 ✓（分轨）
+                    nextval = val_buf[t + 1, i]
                 delta = rew_buf[t, i] + args.gamma * nextval * nextnt - val_buf[t, i]
                 adv_buf[t, i] = lastgae = delta + args.gamma * args.gae_lambda * nextnt * lastgae
 

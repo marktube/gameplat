@@ -108,7 +108,8 @@ function legalMaskOf(engine: any, seat: number): number[] {
   if (v.phase === "playing" && v.turn === seat) {
     const isLiang = !!v.selfOptions?.liang;
     if (isLiang) {
-      // 明牌（亮倒）后：只能打刚摸的牌，不能暗杠/补杠/再明牌
+      // 明牌（亮倒）后：只能打刚摸的牌，不能暗杠/补杠/再明牌；自摸胡仍可达
+      if (v.selfOptions?.canHu) mask[A_HU] = 1;
       if (v.drawnTile) {
         const idx = TILE_INDEX[v.drawnTile];
         if (idx !== undefined) mask[idx] = 1;
@@ -242,7 +243,10 @@ function handle(msg: any): any {
         const oldest = instances.keys().next().value as number | undefined;
         if (oldest !== undefined) instances.delete(oldest);
       }
-      const seed = msg.seed ?? 1;
+      if (typeof msg.seed !== "number") {
+        return { ok: false, error: "reset requires numeric seed" };
+      }
+      const seed = msg.seed;
       const round = msg.round ?? 0;
       const learnerSeat = msg.learnerSeat ?? 0;
       const g = new GameInstance(seed, round, learnerSeat);
@@ -278,23 +282,22 @@ function handle(msg: any): any {
       let done: boolean = g.over;
       let reward = 0.0;
       let info: any = {};
+      // 奖励单源（修杠分双计）：每步 (分差)/20，整局望远镜求和 = 终局分/20
+      const diff = (afterPoints[learner] ?? 0) - (beforePoints[learner] ?? 0);
+      reward += Math.max(-10, Math.min(10, diff / 20.0));
       if (done) {
-        const my = afterPoints[learner] ?? 0;
-        reward = Math.max(-10, Math.min(10, my / 20.0));
-        info.game_result = my > 0 ? "win" : my < 0 ? "loss" : "draw";
+        info.game_result = (afterPoints[learner] ?? 0) > 0 ? "win"
+          : (afterPoints[learner] ?? 0) < 0 ? "loss" : "draw";
         info.all_points = afterPoints;
         info.win_fans = (g.engine as any).st?.lastWin?.fans ?? [];
-        info.my_points = my;
+        info.my_points = afterPoints[learner] ?? 0;
       } else {
+        reward -= 0.001; // 步数惩罚（仅非终局）
         if (!g.isDecisionPoint()) {
           // 理论不出现：autoPlay 后应停在座位0决策点；防御性终局
           done = true;
           info.abnormal = true;
           info.game_result = "abnormal";
-        } else {
-          // 唯一的稠密奖励来源（杠即时分差）；向听塑形在 Python 侧做势函数
-          const diff = (afterPoints[learner] ?? 0) - (beforePoints[learner] ?? 0);
-          reward = 0.05 * diff - 0.001;
         }
       }
       return {

@@ -80,6 +80,8 @@ interface KWState {
   /** 本轮出牌截止时间（毫秒 epoch），0 = 无 */
   turnDeadline: number;
   lastDiscard: { seat: number; tile: Tile } | null;
+  /** 全局弃牌时序（RL 观测用；上限 128 条，含被碰/杠回收的历史） */
+  discardLog: { seat: number; tile: Tile }[];
   /** 每座位是否已明牌（亮倒） */
   liang: boolean[];
   pending: Pending | null;
@@ -130,6 +132,7 @@ class KawuxingEngine implements GameEngine {
       afterGang: false,
       turnDeadline: 0,
       lastDiscard: null,
+      discardLog: [],
       liang: Array.from({ length: seatCount }, () => false),
       pending: null,
       points: Array.from({ length: seatCount }, (_, i) => init.points[i] ?? 0),
@@ -167,6 +170,7 @@ class KawuxingEngine implements GameEngine {
     st.wall = wall;
     st.melds = [];
     st.discards = this.names.map(() => []);
+    st.discardLog = [];
     st.lastDiscard = null;
     st.liang = this.names.map(() => false);
     st.pending = null;
@@ -276,6 +280,8 @@ class KawuxingEngine implements GameEngine {
       const gangPao = st.afterGang;
       st.hands[seat].splice(i, 1);
       st.discards[seat].push(t);
+      st.discardLog.push({ seat, tile: t });
+      if (st.discardLog.length > 128) st.discardLog.splice(0, st.discardLog.length - 128);
       st.lastDiscard = { seat, tile: t };
       st.drew = false;
       st.afterGang = false;
@@ -622,6 +628,8 @@ class KawuxingEngine implements GameEngine {
       const gangPao = st.afterGang;
       hand.splice(hand.length - 1, 1);
       st.discards[seat].push(t);
+      st.discardLog.push({ seat, tile: t });
+      if (st.discardLog.length > 128) st.discardLog.splice(0, st.discardLog.length - 128);
       st.lastDiscard = { seat, tile: t };
       st.drew = false;
       st.afterGang = false;
@@ -677,6 +685,7 @@ class KawuxingEngine implements GameEngine {
           : {}),
       })),
       wallRemaining: st.wall.length,
+      discardLog: st.discardLog.slice(-64),
       lastDiscard: st.lastDiscard,
       lastWin: st.lastWin,
       lastWins: st.lastWins ?? (st.lastWin ? [st.lastWin] : []),

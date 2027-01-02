@@ -58,7 +58,14 @@ def _tile21_binary(tiles: List[str]) -> np.ndarray:
 
 
 # ---------- 向听数（自己手牌，带缓存；通用胡型用于进度度量） ----------
-_SHANTEN_CACHE: Dict[Tuple[Tuple[int, ...], int], int] = {}
+_SHANTEN_CACHE: Dict[Tuple, int] = {}
+_SHANTEN_CACHE_CAP = 1_500_000
+
+
+def _put_shanten(key: Tuple, val: int) -> int:
+    if len(_SHANTEN_CACHE) < _SHANTEN_CACHE_CAP:
+        _SHANTEN_CACHE[key] = val
+    return val
 
 
 def _hu_generic(cnt: List[int], melds_done: int) -> bool:
@@ -104,17 +111,19 @@ def _hu_generic(cnt: List[int], melds_done: int) -> bool:
     return False
 
 
-def _shanten_13(ids: Tuple[int, ...], melds_done: int) -> int:
+def _shanten_13(ids: Tuple[int, ...], melds_done: int, visible: List[int] = None) -> int:
     """输入为 ≡1 形态（len(ids) + 3*melds ≡ 1 mod 3，如 13 张无副露）"""
-    key = (ids, melds_done)
+    vis_key = tuple(visible) if visible is not None else ()
+    key = (ids, melds_done, vis_key)
     hit = _SHANTEN_CACHE.get(key)
     if hit is not None:
         return hit
     # 形态校验：len + 3*melds ≡ 1 (mod 3)
     if (len(ids) + 3 * melds_done - 1) % 3 != 0:
-        _SHANTEN_CACHE[key] = 2
+        _put_shanten(key, 2)
         return 2
     ids_list = list(ids)
+    vis = visible if visible is not None else [0] * N_TILES
 
     def as_counts(tile_ids: List[int]) -> List[int]:
         c = [0] * N_TILES
@@ -122,58 +131,93 @@ def _shanten_13(ids: Tuple[int, ...], melds_done: int) -> int:
             c[x] += 1
         return c
 
-    # 听牌：摸任一张能胡（通用胡）；此时 +1 张后 len+3m ≡ 2 ✓
+    # 听牌：摸任一张可见数 <4 的牌能胡（通用胡）
     for t in range(N_TILES):
+        if vis[t] >= 4:
+            continue
         if _hu_generic(as_counts(ids_list + [t]), melds_done):
-            _SHANTEN_CACHE[key] = 0
+            _put_shanten(key, 0)
             return 0
     # 1 向听：换一张能听
     for d in set(ids_list):
         h2 = list(ids_list)
         h2.remove(d)
         for t in range(N_TILES):
+            if vis[t] >= 4:
+                continue
             if _hu_generic(as_counts(h2 + [t]), melds_done):
-                _SHANTEN_CACHE[key] = 1
+                _put_shanten(key, 1)
                 return 1
-    _SHANTEN_CACHE[key] = 2
+    _put_shanten(key, 2)
     return 2
+
+
+def _visible_counts(v: dict) -> List[int]:
+    """learner 视角统计每张牌可见张数（手含摸牌+副+河+明牌对手公开牌）"""
+    vis = [0] * N_TILES
+    hand = list(v.get("hand") or [])
+    drawn = v.get("drawnTile")
+    if drawn:
+        hand = hand + [drawn]
+    for t in hand:
+        idx = TILE_TO_ID.get(t)
+        if idx is not None:
+            vis[idx] += 1
+    for m in v.get("meldsAll") or []:
+        for t in m.get("tiles") or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                vis[idx] += 1
+    for pile in v.get("discards") or []:
+        for t in pile or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                vis[idx] += 1
+    for p in v.get("players") or []:
+        for t in p.get("revealedHand") or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                vis[idx] += 1
+    return vis
 
 
 def shanten_of_view(v: dict, seat: int) -> int:
     """座位向听数（0=听, 1=差一, 2=远）；只用于自己的稠密塑形
-    形态按 hand_count + 3*melds 分：≡2（含摸牌）枚举弃牌；≡1 直接判听"""
+    形态按 hand_count + 3*melds 分：≡2（含摸牌）枚举弃牌；≡1 直接判听
+    探针修复：只考虑可见数 <4 的摸牌（不会用第 5 张同牌）"""
     hand = list(v.get("hand") or [])
     drawn = v.get("drawnTile")
     if drawn:
         hand = hand + [drawn]
     melds_done = sum(1 for m in (v.get("meldsAll") or []) if m.get("seat") == seat)
     ids = tuple(sorted(TILE_TO_ID[t] for t in hand if t in TILE_TO_ID))
+    vis = _visible_counts(v)
     total = len(ids) + 3 * melds_done
     if (total - 2) % 3 == 0:  # ≡2 形态（含摸牌）：枚举弃牌 -> ≡1 形态
         best = 99
         for d in set(ids):
             h2 = list(ids)
             h2.remove(d)
-            best = min(best, _shanten_13(tuple(sorted(h2)), melds_done))
+            best = min(best, _shanten_13(tuple(sorted(h2)), melds_done, visible=vis))
         return best
     elif (total - 1) % 3 == 0:  # ≡1 形态（待摸）
-        return _shanten_13(ids, melds_done)
+        return _shanten_13(ids, melds_done, visible=vis)
     return 2
 
 
 # ---------- 观测构建（座位相对） ----------
-K_LAST_DISCARDS = 6
+K_LAST_DISCARDS = 8
 OBS_DIM = (
     21          # 手牌计数（不含 drawnTile）
     + 21        # drawnTile 分离（身份保留）
-    + 63        # 副露 3 相对座位 × 21（bitmap）
+    + 66        # 副露 3 相对座位 × (21 bitmap + 1 隐藏暗杠旗)
     + 63        # 弃牌河 3 相对座位 × 21 计数
-    + K_LAST_DISCARDS * (21 + 3)   # 最近 6 张弃牌：牌 one-hot + 相对座位
-    + 21        # 可见剩余牌计数（4 - 手 - 副 - 河）
+    + K_LAST_DISCARDS * (21 + 3)   # 最近 8 张弃牌（全局时序）：牌 + 相对座位
+    + 21        # 可见剩余牌计数（扣明牌对手 revealedHand）
     + 21        # 自己听牌集合（view.ting）
     + 1         # 自己向听数（/2 归一）
     + 3         # 明牌标记（相对）
-    + 42        # 明牌对手 revealedTing 2 × 21
+    + 84        # 明牌对手 2 × (revealedHand 21 + revealedTing 21)（相对槽位固定）
     + 25        # pending：来源相对 one-hot 3 + kind 1 + 牌 21
     + 3         # 庄家相对 one-hot
     + 3         # 三家分数（相对顺序，/20）
@@ -191,40 +235,46 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
     parts.append(_tile21(hand))
     parts.append(_tile21_binary([drawn] if drawn else []))
 
-    # 副露 3×21 bitmap（相对座位）
-    melds_vec = np.zeros(3 * N_TILES, dtype=np.float32)
+    # 副露 3 相对座位 × (21 bitmap + 1 隐藏暗杠旗)
+    melds_vec = np.zeros(3 * (N_TILES + 1), dtype=np.float32)
     for m in v.get("meldsAll") or []:
         s = m.get("seat")
-        tiles = m.get("tiles") or []
-        if s is None or not tiles:
+        if s is None:
             continue
-        idx = TILE_TO_ID.get(tiles[0])
-        if idx is not None:
-            melds_vec[rel(s) * N_TILES + idx] = 1.0
+        base_idx = rel(s) * (N_TILES + 1)
+        tiles = m.get("tiles") or []
+        is_hidden_an = m.get("kind") == "an" and any(t == "back" for t in tiles)
+        if is_hidden_an:
+            melds_vec[base_idx + N_TILES] = 1.0  # 隐藏暗杠旗（牌面不可见）
+        else:
+            for t in tiles:
+                idx = TILE_TO_ID.get(t)
+                if idx is not None:
+                    melds_vec[base_idx + idx] = 1.0
     parts.append(melds_vec)
 
     # 弃牌河 3×21 计数（view.discards = Tile[][]，下标即座位）
     disc_vec = np.zeros(3 * N_TILES, dtype=np.float32)
-    seq = []
     for seat, tiles in enumerate(v.get("discards") or []):
         for t in tiles or []:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
                 disc_vec[rel(seat) * N_TILES + idx] += 1.0
-            seq.append((seat, t))
     parts.append(disc_vec / 4.0)
 
-    # 最近 K 张弃牌（时序）
-    last_k = seq[-K_LAST_DISCARDS:]
+    # 最近 K 张弃牌（真全局时序，来自引擎 discardLog）
+    log = v.get("discardLog") or []
+    last_k = log[-K_LAST_DISCARDS:]
     seq_vec = np.zeros(K_LAST_DISCARDS * (N_TILES + 3), dtype=np.float32)
-    for i, (s, t) in enumerate(last_k):
+    for i, entry in enumerate(last_k):
+        s, t = entry.get("seat"), entry.get("tile")
         idx = TILE_TO_ID.get(t)
         if idx is not None:
             seq_vec[i * (N_TILES + 3) + idx] = 1.0
         seq_vec[i * (N_TILES + 3) + N_TILES + rel(s)] = 1.0
     parts.append(seq_vec)
 
-    # 可见剩余：4 - 全部可见出现次数（手+副+河）
+    # 可见剩余：4 - 手 - 副 - 河 - 明牌对手公开牌
     visible = np.zeros(N_TILES, dtype=np.float32)
     hand_all = hand + ([drawn] if drawn else [])
     for t in hand_all:
@@ -241,6 +291,11 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
             idx = TILE_TO_ID.get(t)
             if idx is not None:
                 visible[idx] += 1
+    for p in v.get("players") or []:
+        for t in p.get("revealedHand") or []:
+            idx = TILE_TO_ID.get(t)
+            if idx is not None:
+                visible[idx] += 1
     remain = np.maximum(0.0, 4.0 - visible)
     parts.append(remain / 4.0)
 
@@ -250,22 +305,24 @@ def view_to_obs(v: dict, learner_seat: int) -> np.ndarray:
     sh = shanten_of_view(v, learner_seat)
     parts.append(np.array([sh / 2.0], dtype=np.float32))
 
-    # 明牌标记（相对）+ 明牌对手 revealedTing
+    # 明牌标记（相对）+ 明牌对手 revealedHand/revealedTing（相对槽位固定：
+    # rel1 -> 槽 0，rel2 -> 槽 1）
     liang_vec = np.zeros(3, dtype=np.float32)
-    reveal_vec = np.zeros(2 * N_TILES, dtype=np.float32)
-    opp_i = 0
+    opp_vec = np.zeros(2 * (N_TILES * 2), dtype=np.float32)
     for p in v.get("players") or []:
         s = p.get("seat")
-        if s is None:
+        if s is None or s == learner_seat:
             continue
         if p.get("liang"):
             liang_vec[rel(s)] = 1.0
-            if s != learner_seat and opp_i < 2:
+            slot = rel(s) - 1  # rel1->0, rel2->1
+            if 0 <= slot < 2:
+                rh = p.get("revealedHand") or []
                 rt = p.get("revealedTing") or []
-                reveal_vec[opp_i * N_TILES:(opp_i + 1) * N_TILES] = _tile21_binary(rt)
-                opp_i += 1
+                opp_vec[slot * (N_TILES * 2):slot * (N_TILES * 2) + N_TILES] = _tile21_binary(rh)
+                opp_vec[slot * (N_TILES * 2) + N_TILES:slot * (N_TILES * 2) + 2 * N_TILES] = _tile21_binary(rt)
     parts.append(liang_vec)
-    parts.append(reveal_vec)
+    parts.append(opp_vec)
 
     # pending：来源相对 one-hot + kind + 牌
     pd_vec = np.zeros(25, dtype=np.float32)
@@ -342,6 +399,9 @@ class EnvClient:
         self._last_mask: Optional[np.ndarray] = None
         self.round = 0
         self.learner_seat = 0
+        self._seed_seq = None  # 外部设定；自增兜底
+        self._games_played = 0
+        self._gamma = 0.995
 
     def _rpc(self, msg: dict) -> dict:
         self.proc.stdin.write(json.dumps(msg) + "\n")
@@ -356,9 +416,13 @@ class EnvClient:
             self.round = round
         if learner_seat != self.learner_seat:
             self.learner_seat = learner_seat
-        msg = {"cmd": "reset", "round": self.round, "learnerSeat": self.learner_seat}
-        if seed is not None:
-            msg["seed"] = seed
+        if seed is None:
+            # 禁止回落 runner 的 seed=1：自增确定性序列
+            self._games_played += 1
+            seed = (self._seed_seq if self._seed_seq is not None else 1) \
+                + self._games_played * 104729
+        msg = {"cmd": "reset", "round": self.round, "learnerSeat": self.learner_seat,
+               "seed": int(seed)}
         r = self._rpc(msg)
         self.game_id = r["gameId"]
         self._last_view = r["obs"]
@@ -381,18 +445,20 @@ class EnvClient:
         info = r.get("info") or {}
         info["raw_view"] = r["obs"]
 
-        # ---- 势函数向听塑形（γΦ(s')-Φ(s)，Φ=-shanten；终局 Φ=0）----
-        # 只叠加自己视角的进度信号，杠分/终局由 runner 单源计算
-        gamma = 0.995
+        # ---- 势函数向听塑形（γΦ(s')-Φ(s)，Φ = -0.02 * shanten；终局 Φ=0）----
+        # 缩放 0.02：满向听差 2 级 ≈ 0.04，与终局分 0.1 同量级；符号：终局 +Φ(s_last)
+        gamma = self._gamma
         if not r["done"]:
             cur_sh = shanten_of_view(r["obs"], self.learner_seat)
             prev_sh = self._prev_shanten if self._prev_shanten is not None else cur_sh
-            reward += gamma * (-cur_sh) - (-prev_sh)
+            phi_prev = -0.02 * prev_sh
+            phi_cur = -0.02 * cur_sh
+            reward += gamma * phi_cur - phi_prev
             self._prev_shanten = cur_sh
         else:
             if self._prev_shanten is not None:
-                # 终局交还未消费的势残差：reward += 0 - γΦ(s) 的反向
-                reward += -(gamma * 0.0 - (-self._prev_shanten))
+                # 终局 Φ=0：本转移补 γ*0 - Φ(s_last) = +0.02*shanten
+                reward += -(-0.02 * self._prev_shanten)
             self._prev_shanten = None
         return obs, reward, r["done"], False, info
 
@@ -406,8 +472,12 @@ class EnvClient:
     def close(self):
         try:
             self.proc.kill()
+            self.proc.wait(timeout=5)
         except Exception:
-            pass
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
 
 
 class ParallelEnvs:
@@ -418,15 +488,17 @@ class ParallelEnvs:
         self.envs = [EnvClient(runner_path, cwd, tsx_path) for _ in range(n)]
         self.n = n
         self.rounds = [0] * n
+        for i, e in enumerate(self.envs):
+            e._seed_seq = base_seed + i * 104729  # 每环境独立种子序列
         self.obs_list = []
         for i, e in enumerate(self.envs):
-            o, _ = e.reset(base_seed + i * 7919, round=0)
+            o, _ = e.reset(base_seed + i * 104729, round=0)
             self.obs_list.append(o)
 
     def reset_all(self):
         self.obs_list = []
         for i, e in enumerate(self.envs):
-            o, _ = e.reset(round=self.rounds[i])
+            o, _ = e.reset(round=self.rounds[i])  # reset 内部自增种子
             self.obs_list.append(o)
         return self.obs_list
 
