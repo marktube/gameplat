@@ -9,3 +9,5 @@ node_modules/
 wr-dev.log
 wr-dev.pid
 .ssh-tmp/
+__pycache__/
+*.pt

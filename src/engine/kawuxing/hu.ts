@@ -62,7 +62,21 @@ function decompose(c: Counts, melds: number, allowChi: boolean, memo: Map<string
   return ok;
 }
 
+// 全局持久缓存（RL 训练高频调用；牌型分解是纯函数）
+const HU_CACHE = new Map<string, boolean>();
+const HU_CACHE_CAP = 1_000_000;
+
+
 function tryWithPair(hand: Tile[], meldsDone: number, allowChi: boolean): boolean {
+  const cacheKey = [...hand].sort().join(",") + "|" + meldsDone + "|" + (allowChi ? 1 : 0);
+  const hit = HU_CACHE.get(cacheKey);
+  if (hit !== undefined) return hit;
+  const result = tryWithPairImpl(hand, meldsDone, allowChi);
+  if (HU_CACHE.size < HU_CACHE_CAP) HU_CACHE.set(cacheKey, result);
+  return result;
+}
+
+function tryWithPairImpl(hand: Tile[], meldsDone: number, allowChi: boolean): boolean {
   const need = 4 - meldsDone;
   if (need < 0) return false;
   const c = countsOf(hand);
