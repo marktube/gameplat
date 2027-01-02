@@ -119,11 +119,14 @@ def evaluate_paired(agent, device, episodes, runner, tsx_path, seed0=900000):
     from env_client import EnvClient
     agent.eval()
     evs, wins, losses, draws = [], 0, 0, 0
-    for ep in range(episodes):
-        seed = seed0 + ep
-        learner_seat = ep % 3
-        # dealer 与 learner 独立轮换：round 取 ep 整除序，避免 dealer===learner 恒成立
-        env = EnvClient(runner, tsx_path=tsx_path)
+    # 真配对复赛：同一 seed（牌墙）被三座位各打一次，组内对比消除牌运
+    n_groups = max(1, episodes // 3)
+    for group in range(n_groups):
+        seed = seed0 + group
+        for learner_seat in range(3):
+            ep = group * 3 + learner_seat
+            # dealer 与 learner 独立轮换
+            env = EnvClient(runner, tsx_path=tsx_path)
         obs, _ = env.reset(seed=seed, round=(ep // 3) % 3, learner_seat=learner_seat)
         done = False
         info = {}
