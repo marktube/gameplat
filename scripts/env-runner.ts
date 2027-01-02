@@ -210,6 +210,9 @@ class GameInstance {
         round,
         dealer: ((round % 3) + 3) % 3,
       });
+      // 接通 view 缓存：botAction/legalMaskOf/toEngineAction 经此复用同帧 view
+      (this.engine as any).__kw_getView = (seat: number) => this.getView(seat);
+      (this.engine as any).__kw_bump = () => this.bump();
     } finally {
       restoreRng();
     }
@@ -274,11 +277,14 @@ function handle(msg: any): any {
       const g = new GameInstance(seed, round, learnerSeat);
       instances.set(id, g);
       g.autoPlay();
+      const v = g.getView(learnerSeat);
+      const flat = Array.from(buildFlatObs(v, learnerSeat));
+      const sh = (globalThis as any).__kw_last_shanten ?? 0;
       return {
         ok: true, gameId: id,
         obsDim: OBS_DIM,
-        flatObs: Array.from(buildFlatObs(g.getView(learnerSeat), learnerSeat)),
-        shanten: Math.round((g.getView(learnerSeat) as any)._sh ?? 0) || undefined,
+        flatObs: flat,
+        shanten: sh,
         legalMask: legalMaskOf(g.engine, learnerSeat),
         reward: 0, done: g.over, info: g.over ? summary(g) : {},
       };
@@ -296,8 +302,10 @@ function handle(msg: any): any {
       const r = g.engine.action(learner, act);
       if (!r.ok) {
         g.bump();
+        const flatBad = Array.from(buildFlatObs(g.getView(learner), learner));
         return {
-          ok: true, flatObs: Array.from(buildFlatObs(g.getView(learner), learner)),
+          ok: true, flatObs: flatBad,
+          shanten: (globalThis as any).__kw_last_shanten ?? 0,
           legalMask: legalMaskOf(g.engine, learner),
           reward: -0.05, done: false, info: { illegal: true, error: r.error ?? error },
         };
@@ -327,9 +335,11 @@ function handle(msg: any): any {
           info.game_result = "abnormal";
         }
       }
-      const flat = Array.from(buildFlatObs(v, learner));
+      // done 时跳过 flatObs 白算（Python auto-reset 会拿到新一局的 flat）
+      const flat = done ? null : Array.from(buildFlatObs(v, learner));
       return {
-        ok: true, flatObs: flat, shanten: (globalThis as any).__kw_last_shanten ?? 0,
+        ok: true, flatObs: flat,
+        shanten: done ? null : ((globalThis as any).__kw_last_shanten ?? 0),
         legalMask: legalMaskOf(g.engine, learner),
         reward, done, info,
       };

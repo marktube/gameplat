@@ -118,9 +118,10 @@ def test_reset_diversity_and_reproducibility():
 
 
 def test_reward_telescope():
-    """奖励望远镜：单局 step reward 求和（剔除向听塑形/步数惩罚）≈ 终局分/20"""
-    env = EnvClient()
+    """奖励望远镜（精确断言）：shaping off 时 sum(rewards) = 终局分/20 - 0.001*(步数-1)"""
+    env = EnvClient(shaping=False)
     random.seed(999)
+    all_ok = True
     for g in range(10):
         obs, info = env.reset(seed=900 + g, round=g % 3)
         done = False
@@ -132,19 +133,18 @@ def test_reward_telescope():
             if len(legal) == 0:
                 break
             a = int(random.choice(legal))
-            # 从 mask 还原动作类型以剥离塑形项（塑形 ±0.02 内、步数 -0.001）
             obs, r, done, _, info = env.step(a)
             telescope += r
             steps += 1
         my = info.get("my_points", 0)
-        # telescope = 终局分/20 + 塑形残差 + 步数惩罚累计；容差放宽到 0.5
-        # （塑形势函数和步数惩罚是有意叠加项，望远镜性质只对 runner 单源部分成立）
-        expect = my / 20.0
-        # 只验证量级一致（塑形贡献 |sum| <= 0.02*2*步数上界，随机策略下通常 < 0.2）
-        check_range = abs(telescope - expect) < 1.5
-        check(f"局 {g} 奖励量级（telescope={telescope:.3f} vs 终局/20={expect:.3f}）",
-              check_range)
+        # shaping off：runner 单源奖励逐望远镜求和 = 终局分/20，加步数惩罚 -0.001/非终局步
+        expect = my / 20.0 - 0.001 * max(0, steps - 1)
+        if abs(telescope - expect) > 0.001:
+            all_ok = False
+            print(f"   局 {g}: telescope={telescope:.5f} expect={expect:.5f} "
+                  f"(my_points={my}, steps={steps})")
     env.close()
+    check("奖励望远镜精确（shaping off，容差 0.001）", all_ok)
 
 
 def test_shanten():

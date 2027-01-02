@@ -469,13 +469,18 @@ class EnvClient:
             raise RuntimeError(r.get("error"))
         self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
         # 向听由 Node 侧单次计算回传（Python 零解析，吞吐关键）
-        obs = np.array(r["flatObs"], dtype=np.float32)
+        # done 时 runner 不发 flatObs（省一次白算），obs 由调用方 auto-reset 提供
+        if r["done"]:
+            obs = None
+        else:
+            obs = np.array(r["flatObs"], dtype=np.float32)
         reward = r["reward"]
         info = r.get("info") or {}
 
         # ---- 势函数向听塑形（γΦ(s')-Φ(s)，Φ = -0.02 * shanten；终局 Φ=0）----
         gamma = self._gamma
         if not r["done"]:
+            # illegal 步状态不变：runner 回传当前 shanten，γΦ-Φ 自然为 0
             cur_sh = r.get("shanten", 0)
             prev_sh = self._prev_shanten if self._prev_shanten is not None else cur_sh
             if self.shaping:
@@ -485,8 +490,8 @@ class EnvClient:
             self._prev_shanten = cur_sh
         else:
             if self.shaping and self._prev_shanten is not None:
-                # 终局 Φ=0：本转移补 +0.02*shanten
-                reward += -(-0.02 * self._prev_shanten)
+                # 终局 Φ=0：本转移补 +0.02*shanten_last
+                reward += 0.02 * self._prev_shanten
             self._prev_shanten = None
         return obs, reward, r["done"], False, info
 

@@ -125,31 +125,33 @@ def evaluate_paired(agent, device, episodes, runner, tsx_path, seed0=900000):
     # 进程复用：整个 eval 用一个 EnvClient（reset 换局，不再每局冷启动 tsx）
     env = EnvClient(runner, tsx_path=tsx_path, shaping=False)
     n_groups = max(1, episodes // 3)
-    for group in range(n_groups):
-        seed = seed0 + group
-        for learner_seat in range(3):
-            # dealer 与 learner 独立轮换：round 随 group 转而不随 learner
-            obs, _ = env.reset(seed=seed, round=(group + learner_seat) % 3,
-                               learner_seat=learner_seat)
-            done = False
-            info = {}
-            while not done:
-                mask = env.legal_mask()
-                legal = np.where(mask > 0)[0]
-                if len(legal) == 0:
-                    break
-                x = torch.tensor(obs, device=device, dtype=torch.float32).unsqueeze(0)
-                m = torch.tensor(mask, device=device).unsqueeze(0)
-                with torch.no_grad():
-                    action = agent.act_greedy(x, m)
-                obs, r, done, _, info = env.step(action)
-            pts = info.get("my_points", 0)
-            evs.append(pts)
-            res = info.get("game_result", "draw")
-            if res == "win": wins += 1
-            elif res == "loss": losses += 1
-            else: draws += 1
-    env.close()
+    try:
+        for group in range(n_groups):
+            seed = seed0 + group
+            for learner_seat in range(3):
+                # dealer 与 learner 独立轮换：round 随 group 转而不随 learner
+                obs, _ = env.reset(seed=seed, round=group % 3,
+                                   learner_seat=learner_seat)
+                done = False
+                info = {}
+                while not done:
+                    mask = env.legal_mask()
+                    legal = np.where(mask > 0)[0]
+                    if len(legal) == 0:
+                        break
+                    x = torch.tensor(obs, device=device, dtype=torch.float32).unsqueeze(0)
+                    m = torch.tensor(mask, device=device).unsqueeze(0)
+                    with torch.no_grad():
+                        action = agent.act_greedy(x, m)
+                    obs, r, done, _, info = env.step(action)
+                pts = info.get("my_points", 0)
+                evs.append(pts)
+                res = info.get("game_result", "draw")
+                if res == "win": wins += 1
+                elif res == "loss": losses += 1
+                else: draws += 1
+    finally:
+        env.close()
     agent.train()
     ev = float(np.mean(evs)) if evs else 0.0
     wr = wins / (wins + losses) if wins + losses else 0.0
@@ -164,6 +166,18 @@ def main():
     os.makedirs(args.model_dir, exist_ok=True)
     writer = SummaryWriter(f"runs/{args.exp_name}_{int(time.time())}")
 
+    # 每 update 转移数恒定校验：num_envs × rollout_steps = 16384
+    # （防只调 num-envs 致 PPO batch 膨胀、等效训练量漂移）
+    EXPECTED_BATCH = 16384
+    if args.num_envs * args.rollout_steps != EXPECTED_BATCH:
+        auto_steps = EXPECTED_BATCH // args.num_envs
+        if EXPECTED_BATCH % args.num_envs == 0:
+            print(f"[warn] rollout_steps 自动调整 {args.rollout_steps} -> {auto_steps} "
+                  f"（保持每 update {EXPECTED_BATCH} 转移）")
+            args.rollout_steps = auto_steps
+        else:
+            raise ValueError(f"num_envs({args.num_envs}) 无法整除 {EXPECTED_BATCH}，"
+                             f"请调整 num_envs 或 rollout_steps")
     envs = ParallelEnvs(args.num_envs, args.runner, tsx_path=args.tsx_path,
                          base_seed=args.seed)
     for e in envs.envs:
@@ -175,14 +189,28 @@ def main():
     opt = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     start_update = 1
-    if args.resume and os.path.exists(args.resume):
+    if args.resume:
+        if not os.path.exists(args.resume):
+            raise FileNotFoundError(f"--resume 路径不存在: {args.resume}")
         ck = torch.load(args.resume, map_location=device, weights_only=False)
         agent.load_state_dict(ck["model_state_dict"])
         if "optimizer_state_dict" in ck:
             opt.load_state_dict(ck["optimizer_state_dict"])
         start_update = ck.get("update", 0) + 1
+        best_ev = ck.get("best_ev", -1e9)
+        # 恢复 RNG（python/numpy/torch/cuda）
+        rng = ck.get("rng")
+        if rng:
+            random.setstate(rng["python"])
+            np.random.set_state(rng["numpy"])
+            torch.set_rng_state(rng["torch"])
+            if torch.cuda.is_available() and rng.get("cuda"):
+                torch.cuda.set_rng_state_all(rng["cuda"])
+        # 恢复环境种子序列：games_played 前移（约每 update 每 env 2 局），防重放相同牌墙
+        for e in envs.envs:
+            e._games_played = start_update * 2
         print(f"Resumed from {args.resume}: update {ck.get('update')}, "
-              f"step {ck.get('global_step')}, best_ev {ck.get('best_ev')}")
+              f"step {ck.get('global_step')}, best_ev {best_ev}")
 
     N = args.num_envs
     # 分轨存储：obs[T][N] 等
@@ -323,7 +351,11 @@ def main():
             torch.save({"model_state_dict": agent.state_dict(),
                         "optimizer_state_dict": opt.state_dict(),
                         "global_step": global_step, "update": update,
-                        "best_ev": best_ev},
+                        "best_ev": best_ev,
+                        "rng": {"python": random.getstate(),
+                                "numpy": np.random.get_state(),
+                                "torch": torch.get_rng_state(),
+                                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}},
                        f"{args.model_dir}/ckpt_{update}.pt")
 
     torch.save({"model_state_dict": agent.state_dict()}, f"{args.model_dir}/final.pt")
