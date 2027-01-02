@@ -7,6 +7,7 @@ Node env-runner 的 Python 适配层 v8
 - 奖励: runner 单源计算（杠分差 + 步数惩罚 + 终局）；
         Python 只叠加势函数向听塑形 γΦ(s')-Φ(s)，Φ = -shanten（修往返刷分）
 """
+import base64
 import json
 import os
 import subprocess
@@ -15,6 +16,14 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 TSX_PATH = os.environ.get("KAWUXING_TSX", "tsx")
+
+
+def _b64_f32(s: str) -> np.ndarray:
+    return np.frombuffer(base64.b64decode(s), dtype=np.float32).copy()
+
+
+def _b64_u8(s: str) -> np.ndarray:
+    return np.frombuffer(base64.b64decode(s), dtype=np.uint8).astype(np.float32).copy()
 
 # 21 牌种：d1-9=0-8, b1-9=9-17, z1/z2/z3=18-20
 TILE_TO_ID: Dict[str, int] = {}
@@ -244,7 +253,8 @@ def view_to_obs(v: dict, learner_seat: int, shanten: Optional[int] = None) -> np
 
     hand = list(v.get("hand") or [])
     drawn = v.get("drawnTile")
-    parts.append(_tile21(hand))
+    # 规范（TS 定版）：手牌计数 ×0.25
+    parts.append(_tile21(hand) / 4.0)
     parts.append(_tile21_binary([drawn] if drawn else []))
 
     # 副露 3 相对座位 × (peng 21 + gang 21 + 隐藏暗杠旗 1)：分类型编码
@@ -338,7 +348,7 @@ def view_to_obs(v: dict, learner_seat: int, shanten: Optional[int] = None) -> np
             if 0 <= slot < 2:
                 rh = p.get("revealedHand") or []
                 rt = p.get("revealedTing") or []
-                opp_vec[slot * (N_TILES * 2):slot * (N_TILES * 2) + N_TILES] = _tile21(rh)  # 计数编码
+                opp_vec[slot * (N_TILES * 2):slot * (N_TILES * 2) + N_TILES] = _tile21(rh) * 0.5  # 计数 ×0.5（TS 规范）
                 opp_vec[slot * (N_TILES * 2) + N_TILES:slot * (N_TILES * 2) + 2 * N_TILES] = _tile21_binary(rt)
     parts.append(liang_vec)
     parts.append(opp_vec)
@@ -448,11 +458,11 @@ class EnvClient:
                "seed": int(seed)}
         r = self._rpc(msg)
         self.game_id = r["gameId"]
-        self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
+        self._last_mask = _b64_u8(r["legalMaskB64"])
         # 初态势初始化：runner 侧算好回传（无塑形丢失）
         self._prev_shanten = r.get("shanten", 0)
-        obs = np.array(r["flatObs"], dtype=np.float32)
-        self._last_view = r.get("obs")  # 仅 reset 带 view（诊断用）
+        obs = _b64_f32(r["flatObsB64"])
+        self._last_view = r.get("view")  # 仅 reset 带 view（跨语言对照用）
         info = {}
         if r.get("done"):
             info.update(r.get("info") or {})
@@ -467,13 +477,13 @@ class EnvClient:
         r = self._readline_json()
         if not r.get("ok"):
             raise RuntimeError(r.get("error"))
-        self._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
+        self._last_mask = _b64_u8(r["legalMaskB64"])
         # 向听由 Node 侧单次计算回传（Python 零解析，吞吐关键）
         # done 时 runner 不发 flatObs（省一次白算），obs 由调用方 auto-reset 提供
         if r["done"]:
             obs = None
         else:
-            obs = np.array(r["flatObs"], dtype=np.float32)
+            obs = _b64_f32(r["flatObsB64"])
         reward = r["reward"]
         info = r.get("info") or {}
 
@@ -544,9 +554,9 @@ class ParallelEnvs:
         for e in self.envs:
             r = e._readline_json()
             e.game_id = r["gameId"]
-            e._last_mask = np.array(r.get("legalMask") or [], dtype=np.float32)
+            e._last_mask = _b64_u8(r["legalMaskB64"])
             e._prev_shanten = r.get("shanten", 0)
-            obs_list.append(np.array(r["flatObs"], dtype=np.float32))
+            obs_list.append(_b64_f32(r["flatObsB64"]))
         return obs_list
 
     def reset_all(self):
@@ -579,10 +589,12 @@ class ParallelEnvs:
 
     def masks(self) -> np.ndarray:
         out = np.stack([e.legal_mask() for e in self.envs])
-        # 防御：全零 mask 回退全 1（瞬态；引擎拒收 -0.05 惩罚兜底）
+        # 全零 mask = 状态机异常（不应出现）：fail-fast 定位根因，防非法动作污染样本
         for i in range(out.shape[0]):
             if out[i].sum() == 0:
-                out[i, :] = 1.0
+                raise RuntimeError(
+                    f"env {i}: empty legal mask (learner_seat={self.envs[i].learner_seat}, "
+                    f"game_id={self.envs[i].game_id}) -- 状态机异常，请排查")
         return out
 
     def close(self):

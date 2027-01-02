@@ -188,11 +188,14 @@ def main():
     agent = Agent(obs_dim, ACTION_DIM, args.hidden).to(device)
     opt = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
+    best_ev = -1e9
     start_update = 1
     if args.resume:
         if not os.path.exists(args.resume):
             raise FileNotFoundError(f"--resume 路径不存在: {args.resume}")
-        ck = torch.load(args.resume, map_location=device, weights_only=False)
+        # map_location=cpu：rng ByteTensor 必须留 CPU（set_rng_state 要求），
+        # 模型/优化器张量由 load_state_dict 自动搬运到参数设备
+        ck = torch.load(args.resume, map_location="cpu", weights_only=False)
         agent.load_state_dict(ck["model_state_dict"])
         if "optimizer_state_dict" in ck:
             opt.load_state_dict(ck["optimizer_state_dict"])
@@ -206,9 +209,11 @@ def main():
             torch.set_rng_state(rng["torch"])
             if torch.cuda.is_available() and rng.get("cuda"):
                 torch.cuda.set_rng_state_all(rng["cuda"])
-        # 恢复环境种子序列：games_played 前移（约每 update 每 env 2 局），防重放相同牌墙
+        # 恢复环境种子序列：games_played 前移并立即重发牌（首局即新牌墙，
+        # 不重放 base_seed 牌墙）。每 env 每 update 约 128 决策 / ~85 决策每局 ≈ 1.5 局
         for e in envs.envs:
-            e._games_played = start_update * 2
+            e._games_played = max(1, int(start_update * 1.5))
+            e.reset(round=(start_update * 3) % 3)  # 立即用前移后的种子重发牌
         print(f"Resumed from {args.resume}: update {ck.get('update')}, "
               f"step {ck.get('global_step')}, best_ev {best_ev}")
 
@@ -225,7 +230,6 @@ def main():
     last_obs = [o for o in envs.obs_list]
 
     global_step = (start_update - 1) * args.num_envs * args.rollout_steps
-    best_ev = -1e9
     t0 = time.time()
     # 滚动窗口统计
     win_hist, loss_hist, draw_hist = [], [], []
@@ -342,7 +346,12 @@ def main():
                 torch.save({"model_state_dict": agent.state_dict(),
                             "optimizer_state_dict": opt.state_dict(),
                             "ev": ev, "global_step": global_step, "update": update,
-                            "best_ev": best_ev}, f"{args.model_dir}/best.pt")
+                            "best_ev": best_ev,
+                            "rng": {"python": random.getstate(),
+                                    "numpy": np.random.get_state(),
+                                    "torch": torch.get_rng_state(),
+                                    "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}},
+                           f"{args.model_dir}/best.pt")
                 print(f"   saved best (EV={ev:+.3f})")
             # 滚动窗口清空：只看近期
             win_hist.clear(); loss_hist.clear(); draw_hist.clear()

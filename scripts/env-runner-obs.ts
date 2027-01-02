@@ -18,14 +18,19 @@ export const TILE_INDEX: Record<string, number> = {};
 TILE_IDS.forEach((t, i) => (TILE_INDEX[t] = i));
 
 // ---------- 通用胡（任意对将 + 七对，向听进度度量） ----------
-function huGeneric(cnt: number[], meldsDone: number): boolean {
+function huGeneric(cntInput: number[], meldsDone: number): boolean {
+  const cnt = cntInput.slice(); // memo 共享要求不改调用方数组
   const need = 4 - meldsDone;
   if (need < 0) return false;
   let total = 0;
   for (let t = 0; t < N_TILES; t++) total += cnt[t];
   if (total !== 3 * need + 2) return false;
 
-  function decompose(c: number[], m: number): boolean {
+  const key = cnt.join(",") + "|" + meldsDone;
+  const hit = DECOMP_MEMO.get(key);
+  if (hit !== undefined) return hit;
+
+  function decomposeImpl(c: number[], m: number): boolean {
     let t0 = 0;
     for (let t = 0; t < N_TILES; t++) t0 += c[t];
     if (t0 === 0) return m === 0;
@@ -33,7 +38,7 @@ function huGeneric(cnt: number[], meldsDone: number): boolean {
     for (let t = 0; t < N_TILES; t++) {
       if (c[t] >= 3) {
         c[t] -= 3;
-        const ok = decompose(c, m - 1);
+        const ok = decomposeImpl(c, m - 1);
         c[t] += 3;
         if (ok) return true;
       }
@@ -41,7 +46,7 @@ function huGeneric(cnt: number[], meldsDone: number): boolean {
     for (let t = 0; t < 18; t++) {
       if (t % 9 <= 6 && c[t] > 0 && c[t + 1] > 0 && c[t + 2] > 0) {
         c[t]--; c[t + 1]--; c[t + 2]--;
-        const ok = decompose(c, m - 1);
+        const ok = decomposeImpl(c, m - 1);
         c[t]++; c[t + 1]++; c[t + 2]++;
         if (ok) return true;
       }
@@ -49,17 +54,25 @@ function huGeneric(cnt: number[], meldsDone: number): boolean {
     return false;
   }
 
+  let result = false;
   for (let p = 0; p < N_TILES; p++) {
     if (cnt[p] >= 2) {
       cnt[p] -= 2;
-      const ok = decompose(cnt, need);
+      result = decomposeImpl(cnt, need);
       cnt[p] += 2;
-      if (ok) return true;
+      if (result) break;
     }
   }
-  if (meldsDone === 0 && total === 14 && cnt.every((v) => v === 0 || v === 2 || v === 4)) return true;
-  return false;
+  if (!result && meldsDone === 0 && total === 14 && cnt.every((v) => v === 0 || v === 2 || v === 4)) {
+    result = true;
+  }
+  if (DECOMP_MEMO.size < DECOMP_MEMO_CAP) DECOMP_MEMO.set(key, result);
+  return result;
 }
+
+// ---------- 进程级分解 memo（跨探针/跨牌局共享子分解） ----------
+const DECOMP_MEMO = new Map<string, boolean>();
+const DECOMP_MEMO_CAP = 2_000_000;
 
 // ---------- 向听数（0/1/2，带绝张位掩码探针 + 进程级 memo） ----------
 const SHANTEN_MEMO = new Map<string, number>();

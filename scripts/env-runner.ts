@@ -76,6 +76,20 @@ function restoreRng() {
   } catch { /* ignore */ }
 }
 
+
+// base64 二进制帧（Float32 obs / Uint8 mask），替代 JSON 数组（解析提速 1.2-1.5x）
+// @ts-ignore node Buffer 运行时可用（types 未装）
+function f32ToB64(arr: number[] | Float32Array): string {
+  const f = arr instanceof Float32Array ? arr : Float32Array.from(arr);
+  // @ts-ignore
+  return Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString("base64");
+}
+// @ts-ignore
+function u8ToB64(arr: number[]): string {
+  // @ts-ignore
+  return Buffer.from(Uint8Array.from(arr)).toString("base64");
+}
+
 // ---------- 简单 AI（与 RoomDO autoNextAction 卡五星分支同款） ----------
 function botAction(engine: any, seat: number): any | null {
   const v: any = (engine as any).__kw_getView
@@ -283,9 +297,10 @@ function handle(msg: any): any {
       return {
         ok: true, gameId: id,
         obsDim: OBS_DIM,
-        flatObs: flat,
+        flatObsB64: f32ToB64(flat),
         shanten: sh,
-        legalMask: legalMaskOf(g.engine, learnerSeat),
+        view: v,  // 跨语言逐位对照测试用（仅 reset 一次性开销）
+        legalMaskB64: u8ToB64(legalMaskOf(g.engine, learnerSeat)),
         reward: 0, done: g.over, info: g.over ? summary(g) : {},
       };
     }
@@ -304,9 +319,9 @@ function handle(msg: any): any {
         g.bump();
         const flatBad = Array.from(buildFlatObs(g.getView(learner), learner));
         return {
-          ok: true, flatObs: flatBad,
+          ok: true, flatObsB64: f32ToB64(flatBad),
           shanten: (globalThis as any).__kw_last_shanten ?? 0,
-          legalMask: legalMaskOf(g.engine, learner),
+          legalMaskB64: u8ToB64(legalMaskOf(g.engine, learner)),
           reward: -0.05, done: false, info: { illegal: true, error: r.error ?? error },
         };
       }
@@ -336,11 +351,12 @@ function handle(msg: any): any {
         }
       }
       // done 时跳过 flatObs 白算（Python auto-reset 会拿到新一局的 flat）
-      const flat = done ? null : Array.from(buildFlatObs(v, learner));
+      const flat: any = done ? null : buildFlatObs(v, learner);
       return {
-        ok: true, flatObs: flat,
+        ok: true,
+        flatObsB64: done ? null : f32ToB64(flat),
         shanten: done ? null : ((globalThis as any).__kw_last_shanten ?? 0),
-        legalMask: legalMaskOf(g.engine, learner),
+        legalMaskB64: u8ToB64(legalMaskOf(g.engine, learner)),
         reward, done, info,
       };
     }

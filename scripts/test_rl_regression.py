@@ -99,6 +99,12 @@ def test_reset_diversity_and_reproducibility():
     e1 = EnvClient()
     o_a, _ = e1.reset(seed=555, round=0)
     flat_a = o_a.copy()
+    # 跨语言逐位对照：TS flatObs vs Python view_to_obs（观测规范定版守护）
+    from env_client import view_to_obs
+    py_obs = view_to_obs(e1._last_view, 0)
+    check("跨语言观测逐位一致", np.array_equal(flat_a, py_obs),
+          f"diff at {np.where(flat_a != py_obs)[0][:8]} (TS={flat_a[np.where(flat_a != py_obs)[0][:8]]}, "
+          f"PY={py_obs[np.where(flat_a != py_obs)[0][:8]]})" if not np.array_equal(flat_a, py_obs) else "")
     e1.close()
     e2 = EnvClient()
     o_b, _ = e2.reset(seed=556, round=0)
